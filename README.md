@@ -227,7 +227,7 @@ Key hardening invariants:
 | `RELAYARR_OIDC_ALLOWED_USERS`, `RELAYARR_OIDC_ALLOWED_GROUPS` | Recommended w/ OIDC | Comma-separated emails/usernames/subs or groups allowed to sign in via OIDC. |
 | `RELAYARR_SMTP_HOST`, `RELAYARR_SMTP_PORT`, `RELAYARR_SMTP_USERNAME`, `RELAYARR_SMTP_PASSWORD` / `RELAYARR_SMTP_PASSWORD_FILE`, `RELAYARR_SMTP_FROM`, `RELAYARR_SMTP_TO`, `RELAYARR_SMTP_STARTTLS` | Optional | SMTP alert fallback used only when notifications have not been saved in the UI. |
 | `RELAYARR_TRUST_PROXY` | Optional | Set `true` only behind a trusted reverse proxy to read `X-Forwarded-For` for login rate limiting. |
-| `MCP_TRANSPORT`, `MCP_HOST`, `MCP_PORT`, `RELAYARR_ADMIN_BASE_URL` | MCP sidecar | `stdio` (default) or `streamable-http`, the HTTP bind (default `0.0.0.0:8788`), and the gateway URL the sidecar calls. HTTP MCP uses a static Bearer token, not OAuth. |
+| `MCP_TRANSPORT`, `MCP_HOST`, `MCP_PORT`, `RELAYARR_ADMIN_BASE_URL` | MCP sidecar | `stdio` (default) or `streamable-http`, the HTTP bind (default `127.0.0.1:8788`; set `MCP_HOST=0.0.0.0` for container-network access), and the gateway URL the sidecar calls. HTTP MCP uses a static Bearer token, not OAuth. |
 
 *\*All service URLs, API keys, root folders, OIDC settings, and notifications can be configured directly in the Admin UI — no `.env` file required.*
 
