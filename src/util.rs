@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::Read;
 use std::net::IpAddr;
+use std::net::ToSocketAddrs;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -158,6 +159,31 @@ pub fn validate_service_url(service: &str, raw: &str) -> Result<String, String> 
         ));
     }
     Ok(raw.to_string())
+}
+
+/// Build an HTTP client pinned to private addresses resolved for a plaintext
+/// backend hostname, preventing a later DNS answer from receiving API keys.
+pub fn build_service_http_client(raw: &str, timeout_secs: f64) -> Result<reqwest::Client, String> {
+    let url = Url::parse(raw).map_err(|_| "Invalid service URL".to_string())?;
+    let mut builder = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs_f64(timeout_secs.max(1.0)));
+    if url.scheme() == "http" {
+        let host = url.host_str().ok_or_else(|| "Invalid service URL".to_string())?;
+        let port = url.port_or_known_default().ok_or_else(|| "Invalid service URL".to_string())?;
+        if host.parse::<IpAddr>().is_err() {
+            let addrs: Vec<std::net::SocketAddr> = (host, port)
+                .to_socket_addrs()
+                .map_err(|_| "Unable to resolve private HTTP service host".to_string())?
+                .collect();
+            if addrs.is_empty() || addrs.iter().any(|a| !is_local_http_host(&a.ip().to_string())) {
+                return Err("Plaintext service host resolves outside private address ranges".to_string());
+            }
+            builder = builder.resolve_to_addrs(host, &addrs);
+        }
+    }
+    builder.build().map_err(|_| "Unable to build service HTTP client".to_string())
 }
 
 /// Validate public/app/seerr/webhook URL (http or https, no userinfo/query/fragment).
