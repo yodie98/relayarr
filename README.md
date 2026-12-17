@@ -13,7 +13,7 @@
   <a href="https://github.com/yodie98/relayarr/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/yodie98/relayarr/ci.yml?style=flat-square&label=CI" alt="CI" /></a>
   <a href="https://github.com/yodie98/relayarr/pkgs/container/relayarr"><img src="https://img.shields.io/badge/GHCR-ghcr.io%2Fyodie98%2Frelayarr-2563eb?style=flat-square&logo=docker&logoColor=white" alt="GHCR Image" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/yodie98/relayarr?style=flat-square&color=22c55e" alt="MIT License" /></a>
-  <a href="https://discord.gg/uEUhZUtmY"><img src="https://img.shields.io/badge/Discord-Join%20Server-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord" /></a>
+  <a href="https://discord.gg/ZU7nERQPKx"><img src="https://img.shields.io/badge/Discord-Join%20Server-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord" /></a>
   <img src="https://img.shields.io/badge/Rust-2024-DEA584?style=flat-square&logo=rust&logoColor=black" alt="Rust" />
   <img src="https://img.shields.io/badge/UI-React%20%2B%20TypeScript-61dafb?style=flat-square&logo=react&logoColor=black" alt="React + TypeScript" />
 </p>
