@@ -8,12 +8,12 @@ use std::sync::{Arc, Mutex};
 
 use arc_swap::ArcSwap;
 use rand::Rng;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::api_keys::ApiKeyStore;
 use crate::audit::AuditLog;
-use crate::auth::{derive_session_secret, hash_password, AdminConfig, LoginRateLimiter};
+use crate::auth::{AdminConfig, LoginRateLimiter, derive_session_secret, hash_password};
 use crate::metadata::MetadataClassifier;
 use crate::notify::{Notifier, SmtpSettings};
 use crate::policy::load_policy;
@@ -326,7 +326,11 @@ pub fn load_gateway_runtime(
         .or_else(|| env_nonempty(env, "RELAYARR_ADMIN_PASSWORD_HASH").map(str::to_string))
         .unwrap_or_default();
     if eff_pw_hash.is_empty() {
-        if let Some(raw_pw) = env.get("RELAYARR_ADMIN_PASSWORD").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        if let Some(raw_pw) = env
+            .get("RELAYARR_ADMIN_PASSWORD")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
             eff_pw_hash = hash_password(raw_pw);
         }
     }
@@ -353,7 +357,8 @@ pub fn load_gateway_runtime(
         .or_else(|| env_nonempty(env, "RELAYARR_OIDC_CLIENT_ID"))
         .unwrap_or("")
         .to_string();
-    let eff_oidc = !oidc_issuer.is_empty() && !oidc_audience.is_empty() && !oidc_client_id.is_empty();
+    let eff_oidc =
+        !oidc_issuer.is_empty() && !oidc_audience.is_empty() && !oidc_client_id.is_empty();
 
     let has_auth = !eff_admin_key.is_empty()
         || !eff_pw_hash.is_empty()
@@ -397,7 +402,10 @@ pub fn load_gateway_runtime(
 
     let runtime_obj = saved.get("runtime").and_then(|v| v.as_object());
     let num_setting = |env_name: &str, default: f64, rt_key: &str| -> Result<f64, String> {
-        if let Some(v) = runtime_obj.and_then(|r| r.get(rt_key)).and_then(|v| v.as_f64()) {
+        if let Some(v) = runtime_obj
+            .and_then(|r| r.get(rt_key))
+            .and_then(|v| v.as_f64())
+        {
             if v.is_finite() && v > 0.0 {
                 return Ok(v);
             }
@@ -416,7 +424,11 @@ pub fn load_gateway_runtime(
     if shared_seerr.is_empty() {
         if let Some(kf) = env_nonempty(env, "RELAYARR_SEERR_KEY_FILE") {
             shared_seerr = load_secret_file(kf)?.0;
-        } else if let Some(k) = env.get("RELAYARR_SEERR_KEY").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        } else if let Some(k) = env
+            .get("RELAYARR_SEERR_KEY")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
             shared_seerr = k.to_string();
         } else if admin_enabled
             && env_nonempty(env, "RELAYARR_STATE_DIR").is_some()
@@ -474,7 +486,8 @@ pub fn load_gateway_runtime(
     };
 
     // Radarr
-    let radarr_configured = ov("radarr", "url").is_some() || env_nonempty(env, "RADARR_URL").is_some();
+    let radarr_configured =
+        ov("radarr", "url").is_some() || env_nonempty(env, "RADARR_URL").is_some();
     let radarr: Option<RadarrConfig> = if radarr_configured {
         let state_path = if let Some(s) = env_nonempty(env, "RADARR_STATE_FILE") {
             check_clean_abs_path(s)?
@@ -488,7 +501,9 @@ pub fn load_gateway_runtime(
             let roots = svc_roots("radarr", "RADARR_ROOT_FOLDERS")?;
             let timeout = num_setting("RADARR_TIMEOUT", 15.0, "radarr_timeout")?;
             if caller.len() < 32 || backend.len() < 32 || caller == backend {
-                return Err("Caller and backend credentials must be distinct, long secrets".to_string());
+                return Err(
+                    "Caller and backend credentials must be distinct, long secrets".to_string(),
+                );
             }
             if !shared_seerr.is_empty() && (shared_seerr.len() < 32 || shared_seerr == backend) {
                 return Err("Shared caller key must differ from backend key".to_string());
@@ -519,7 +534,8 @@ pub fn load_gateway_runtime(
     };
 
     // Sonarr
-    let sonarr_configured = ov("sonarr", "url").is_some() || env_nonempty(env, "SONARR_URL").is_some();
+    let sonarr_configured =
+        ov("sonarr", "url").is_some() || env_nonempty(env, "SONARR_URL").is_some();
     let sonarr: Option<SonarrConfig> = if sonarr_configured {
         let state_path = if let Some(s) = env_nonempty(env, "SONARR_STATE_FILE") {
             check_clean_abs_path(s)?
@@ -708,15 +724,29 @@ pub fn load_gateway_runtime(
                 .map(str::to_string)
                 .collect()
         };
-        let allowed_users = if let Some(v) = adm.and_then(|a| a.get("oidc_allowed_users")).and_then(|v| v.as_str()) {
+        let allowed_users = if let Some(v) = adm
+            .and_then(|a| a.get("oidc_allowed_users"))
+            .and_then(|v| v.as_str())
+        {
             csv_vec(v)
         } else {
-            csv_vec(env.get("RELAYARR_OIDC_ALLOWED_USERS").map(String::as_str).unwrap_or(""))
+            csv_vec(
+                env.get("RELAYARR_OIDC_ALLOWED_USERS")
+                    .map(String::as_str)
+                    .unwrap_or(""),
+            )
         };
-        let allowed_groups = if let Some(v) = adm.and_then(|a| a.get("oidc_allowed_groups")).and_then(|v| v.as_str()) {
+        let allowed_groups = if let Some(v) = adm
+            .and_then(|a| a.get("oidc_allowed_groups"))
+            .and_then(|v| v.as_str())
+        {
             csv_vec(v)
         } else {
-            csv_vec(env.get("RELAYARR_OIDC_ALLOWED_GROUPS").map(String::as_str).unwrap_or(""))
+            csv_vec(
+                env.get("RELAYARR_OIDC_ALLOWED_GROUPS")
+                    .map(String::as_str)
+                    .unwrap_or(""),
+            )
         };
         let oidc_provider = adm
             .and_then(|a| a.get("oidc_provider"))
@@ -726,11 +756,12 @@ pub fn load_gateway_runtime(
             .unwrap_or("")
             .trim()
             .to_string();
-        let forwardauth_secret = if let Some(ff) = env_nonempty(env, "RELAYARR_FORWARDAUTH_SECRET_FILE") {
-            load_secret_file(ff)?.0
-        } else {
-            String::new()
-        };
+        let forwardauth_secret =
+            if let Some(ff) = env_nonempty(env, "RELAYARR_FORWARDAUTH_SECRET_FILE") {
+                load_secret_file(ff)?.0
+            } else {
+                String::new()
+            };
 
         if !eff_admin_key.is_empty() {
             caller_fps.insert(fingerprint(&eff_admin_key), "admin".to_string());
@@ -775,9 +806,21 @@ pub fn load_gateway_runtime(
             SmtpSettings {
                 host: saved_host.to_string(),
                 port: s.get("port").and_then(|v| v.as_u64()).unwrap_or(587) as u16,
-                username: s.get("username").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                password: s.get("password").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                from_addr: s.get("from").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                username: s
+                    .get("username")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                password: s
+                    .get("password")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                from_addr: s
+                    .get("from")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
                 to_addrs: s
                     .get("to")
                     .and_then(|v| v.as_array())
@@ -791,9 +834,13 @@ pub fn load_gateway_runtime(
             }
         } else {
             let smtp_pw = if let Some(pf) = env_nonempty(env, "RELAYARR_SMTP_PASSWORD_FILE") {
-                fs::read_to_string(pf).map(|s| s.trim().to_string()).unwrap_or_default()
+                fs::read_to_string(pf)
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default()
             } else {
-                env.get("RELAYARR_SMTP_PASSWORD").cloned().unwrap_or_default()
+                env.get("RELAYARR_SMTP_PASSWORD")
+                    .cloned()
+                    .unwrap_or_default()
             };
             let starttls_raw = env
                 .get("RELAYARR_SMTP_STARTTLS")
@@ -805,7 +852,10 @@ pub fn load_gateway_runtime(
                     .get("RELAYARR_SMTP_PORT")
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(587),
-                username: env.get("RELAYARR_SMTP_USERNAME").cloned().unwrap_or_default(),
+                username: env
+                    .get("RELAYARR_SMTP_USERNAME")
+                    .cloned()
+                    .unwrap_or_default(),
                 password: smtp_pw,
                 from_addr: env.get("RELAYARR_SMTP_FROM").cloned().unwrap_or_default(),
                 to_addrs: env

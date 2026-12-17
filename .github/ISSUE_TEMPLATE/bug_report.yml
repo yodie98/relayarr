@@ -4,16 +4,52 @@ labels: ["bug"]
 body:
   - type: markdown
     attributes:
-      value: >
-        Please redact all API keys, passwords, tokens, and private hostnames before submitting.
-        For security vulnerabilities, use **Security → Advisories → Report a vulnerability** instead.
+      value: |
+        **On the matter of artificial intelligence.** You are most welcome to have an AI proofread your report, provided you understand every word of what you submit. The maintainers of Relayarr have better things to do than decipher AI-generated garbage. Issues that fall short of this rather modest standard will be closed without notice.
+  - type: checkboxes
+    id: ai-statement
+    attributes:
+      label: Statement on artificial intelligence
+      options:
+        - label: I have read the statement above and agree to comply with it.
+          required: true
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to fill out this bug report! Please redact all API keys, passwords, tokens, and private hostnames before submitting. For security vulnerabilities, use **Security → Advisories → Report a vulnerability** instead.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Which part is affected?
+      options:
+        - Seerr data plane (proxy/firewall)
+        - Radarr
+        - Sonarr
+        - Tautulli
+        - Admin UI or admin API
+        - MCP
+        - Upgrade rules
+        - Docker / Compose / setup
+        - Other
+    validations:
+      required: true
   - type: textarea
     id: description
     attributes:
       label: What happened?
-      description: A clear description of the bug and what you expected to happen.
+      description: |
+        A clear description of the bug and what you expected to happen. Please
+        also mention what you have tried to diagnose or work around it.
     validations:
       required: true
+  - type: checkboxes
+    id: regression
+    attributes:
+      label: Regression
+      description: Check this box if this is a regression, and name the last version that worked under "Versions" below.
+      options:
+        - label: This is a regression.
+          required: false
   - type: textarea
     id: steps
     attributes:
@@ -28,12 +64,17 @@ body:
     id: versions
     attributes:
       label: Versions
-      description: Relayarr version/revision (from Settings → Status) and Seerr / Radarr / Sonarr / Tautulli versions
-      placeholder: "Relayarr v0.1.0, Seerr v3.5.2, Radarr v7.0, Sonarr v5.0"
+      description: Relayarr version/revision (from Settings → Status) and the versions of Seerr / Radarr / Sonarr / Tautulli involved, if any. If this is a regression, include the last version that worked.
+      placeholder: "Relayarr v0.2.10, Seerr v3.5.2, Radarr v7.0, Sonarr v5.0"
     validations:
       required: true
   - type: textarea
     id: logs
     attributes:
       label: Relevant logs or audit entry (redacted)
+      description: |
+        **Strongly recommended.** Relevant `docker logs` output or audit entries
+        help enormously. Redact API keys (`apikey` query values, `X-Api-Key`,
+        `Authorization` headers), passwords, tokens and private hostnames
+        first.
       render: text

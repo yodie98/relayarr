@@ -11,26 +11,26 @@ use axum::http::{Method, Request, StatusCode};
 use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use http_body_util::BodyExt;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
 use crate::actions::{classify_request, is_allowed_in, should_notify_denied_in};
 use crate::admin::{
-    build_admin_router, build_data_router, build_router, classify_blocked_call, extract_arr_target,
-    route_template, BlockedCall,
+    BlockedCall, build_admin_router, build_data_router, build_router, classify_blocked_call,
+    extract_arr_target, route_template,
 };
 use crate::api_keys::ApiKeyStore;
-use crate::audit::{humanize_reason, AuditLog, AuditMeta, AuditQuery};
+use crate::audit::{AuditLog, AuditMeta, AuditQuery, humanize_reason};
 use crate::auth::{
     derive_session_secret, hash_password, make_session_token, verify_password, verify_session_token,
 };
 use crate::journal::{Journal, JournalError};
+use crate::mcp::{McpClient, admin_key_from_sources, handle_rpc, tools_list};
 use crate::metadata::movie_lookup_to_metadata;
-use crate::mcp::{admin_key_from_sources, handle_rpc, tools_list, McpClient};
 use crate::policy::load_policy;
-use crate::rules::{evaluate, radarr_context, sonarr_context, validate_rule, RulesStore};
-use crate::runtime::{load_gateway_runtime, GatewayState};
+use crate::rules::{RulesStore, evaluate, radarr_context, sonarr_context, validate_rule};
+use crate::runtime::{GatewayState, load_gateway_runtime};
 use crate::settings_store::SettingsStore;
 use crate::util::{
     is_local_http_host, is_valid_canonical_posix_root, parse_json_strict, validate_service_url,
@@ -74,8 +74,10 @@ fn test_scrypt_password_and_session_tokens() {
         "sub": "alice",
         "exp": (crate::util::now_secs() as u64) + 3600
     });
-    let enc_key = jsonwebtoken::EncodingKey::from_secret(b"test-jwt-secret-0123456789abcdef").unwrap();
-    let dec_key = jsonwebtoken::DecodingKey::from_secret(b"test-jwt-secret-0123456789abcdef").unwrap();
+    let enc_key =
+        jsonwebtoken::EncodingKey::from_secret(b"test-jwt-secret-0123456789abcdef").unwrap();
+    let dec_key =
+        jsonwebtoken::DecodingKey::from_secret(b"test-jwt-secret-0123456789abcdef").unwrap();
     let jwt = jsonwebtoken::encode(
         &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
         &claims,
@@ -146,7 +148,12 @@ fn test_actions_firewall_defaults_and_unlisted() {
         (Some("radarr"), None)
     );
     // Unlisted endpoints ALWAYS notify
-    assert!(should_notify_denied_in(&empty, "/radarr/api/v3/system/backup", "GET", ""));
+    assert!(should_notify_denied_in(
+        &empty,
+        "/radarr/api/v3/system/backup",
+        "GET",
+        ""
+    ));
     // RefreshMonitoredDownloads defaults notify=false
     assert!(!should_notify_denied_in(
         &empty,
@@ -155,7 +162,10 @@ fn test_actions_firewall_defaults_and_unlisted() {
         "RefreshMonitoredDownloads"
     ));
 
-    assert_eq!(route_template("/radarr/api/v3/movie/42"), "/api/v3/movie/{id}");
+    assert_eq!(
+        route_template("/radarr/api/v3/movie/42"),
+        "/api/v3/movie/{id}"
+    );
     assert_eq!(
         extract_arr_target("/radarr/api/v3/movie/42", ""),
         (Some("radarr"), Some("movie"), Some(42))
@@ -201,8 +211,14 @@ fn test_settings_store_fail_closed_and_secrets() {
             "notifications": { "ntfy_url": "  " }
         }))
         .unwrap();
-    assert_eq!(store.snapshot()["gateway"]["seerr_key"].as_str(), Some(seerr_key.as_str()));
-    assert_eq!(store.snapshot()["notifications"]["ntfy_url"].as_str(), Some(ntfy));
+    assert_eq!(
+        store.snapshot()["gateway"]["seerr_key"].as_str(),
+        Some(seerr_key.as_str())
+    );
+    assert_eq!(
+        store.snapshot()["notifications"]["ntfy_url"].as_str(),
+        Some(ntfy)
+    );
     store
         .update(&json!({
             "gateway": { "seerr_key": null },
@@ -210,7 +226,10 @@ fn test_settings_store_fail_closed_and_secrets() {
         }))
         .unwrap();
     assert_eq!(store.snapshot()["gateway"]["seerr_key"].as_str(), Some(""));
-    assert_eq!(store.snapshot()["notifications"]["ntfy_url"].as_str(), Some(""));
+    assert_eq!(
+        store.snapshot()["notifications"]["ntfy_url"].as_str(),
+        Some("")
+    );
     // Corrupt live file recovers from .bak
     fs::write(&p, "{corrupt json").unwrap();
     let recovered = SettingsStore::open(&p).unwrap();
@@ -429,9 +448,19 @@ fn test_audit_and_journal_and_api_keys() {
         offset: usize::MAX,
         ..Default::default()
     });
-    assert!(wrapped.is_empty(), "a huge offset must not wrap into a negative OFFSET");
+    assert!(
+        wrapped.is_empty(),
+        "a huge offset must not wrap into a negative OFFSET"
+    );
     assert_eq!(
-        humanize_reason("denied", "/api/v3/movie/{id}", "DELETE", "radarr", "DELETE blocked on movie #42 (status 403)", 403),
+        humanize_reason(
+            "denied",
+            "/api/v3/movie/{id}",
+            "DELETE",
+            "radarr",
+            "DELETE blocked on movie #42 (status 403)",
+            403
+        ),
         "Blocked DELETE /api/v3/movie/{id} (movie #42) by gateway policy (403)"
     );
     let specific = "Rejected — no API key was sent on GET /tautulli/api/v2 (401)";
@@ -573,7 +602,9 @@ async fn test_end_to_end_gateway_admin_adapters_and_mcp() {
         )
         .route(
             "/api/v3/rootfolder",
-            get(|| async { Json(json!([{"path": "/movies", "accessible": true, "freeSpace": 1000000}])) }),
+            get(|| async {
+                Json(json!([{"path": "/movies", "accessible": true, "freeSpace": 1000000}]))
+            }),
         )
         .route(
             "/api/v3/movie",
@@ -711,27 +742,59 @@ async fn test_end_to_end_gateway_admin_adapters_and_mcp() {
     let t_backend = "t".repeat(36);
 
     let mut env = HashMap::new();
-    env.insert("RELAYARR_STATE_DIR".into(), dir.path().to_string_lossy().to_string());
+    env.insert(
+        "RELAYARR_STATE_DIR".into(),
+        dir.path().to_string_lossy().to_string(),
+    );
     env.insert("RADARR_URL".into(), format!("http://{r_addr}/api/v3"));
     env.insert("SONARR_URL".into(), format!("http://{s_addr}/api/v3"));
     env.insert("TAUTULLI_URL".into(), format!("http://{t_addr}/api/v2"));
-    env.insert("RADARR_CALLER_KEY_FILE".into(), write_secret(&dir, "r-caller", &r_caller));
-    env.insert("RADARR_KEY_FILE".into(), write_secret(&dir, "r-backend", &r_backend));
-    env.insert("SONARR_CALLER_KEY_FILE".into(), write_secret(&dir, "s-caller", &s_caller));
-    env.insert("SONARR_KEY_FILE".into(), write_secret(&dir, "s-backend", &s_backend));
-    env.insert("TAUTULLI_CALLER_KEY_FILE".into(), write_secret(&dir, "t-caller", &t_caller));
-    env.insert("TAUTULLI_KEY_FILE".into(), write_secret(&dir, "t-backend", &t_backend));
-    env.insert("RELAYARR_ADMIN_KEY_FILE".into(), write_secret(&dir, "admin", &admin_key));
+    env.insert(
+        "RADARR_CALLER_KEY_FILE".into(),
+        write_secret(&dir, "r-caller", &r_caller),
+    );
+    env.insert(
+        "RADARR_KEY_FILE".into(),
+        write_secret(&dir, "r-backend", &r_backend),
+    );
+    env.insert(
+        "SONARR_CALLER_KEY_FILE".into(),
+        write_secret(&dir, "s-caller", &s_caller),
+    );
+    env.insert(
+        "SONARR_KEY_FILE".into(),
+        write_secret(&dir, "s-backend", &s_backend),
+    );
+    env.insert(
+        "TAUTULLI_CALLER_KEY_FILE".into(),
+        write_secret(&dir, "t-caller", &t_caller),
+    );
+    env.insert(
+        "TAUTULLI_KEY_FILE".into(),
+        write_secret(&dir, "t-backend", &t_backend),
+    );
+    env.insert(
+        "RELAYARR_ADMIN_KEY_FILE".into(),
+        write_secret(&dir, "admin", &admin_key),
+    );
     env.insert("RADARR_ROOT_FOLDERS".into(), r#"["/movies"]"#.into());
     env.insert("SONARR_ROOT_FOLDERS".into(), r#"["/tv"]"#.into());
-    env.insert("RADARR_POLICY_FILE".into(), repo_policy_path().to_string_lossy().to_string());
+    env.insert(
+        "RADARR_POLICY_FILE".into(),
+        repo_policy_path().to_string_lossy().to_string(),
+    );
 
     let state = Arc::new(GatewayState::new(env).expect("gateway state init"));
     let app = build_router(Arc::clone(&state));
 
     let resp = app
         .clone()
-        .oneshot(Request::builder().uri("/healthz").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri("/healthz")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
@@ -757,7 +820,8 @@ async fn test_end_to_end_gateway_admin_adapters_and_mcp() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let body: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let body: Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(body["version"], json!("5.14.0"));
     assert_eq!(body["urlBase"], json!(""));
 
@@ -832,8 +896,12 @@ async fn test_end_to_end_gateway_admin_adapters_and_mcp() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let tbody: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
-    assert_eq!(tbody["response"]["data"]["tautulli_version"], json!("2.14.5"));
+    let tbody: Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(
+        tbody["response"]["data"]["tautulli_version"],
+        json!("2.14.5")
+    );
     assert!(tbody["response"]["data"].get("extra_secret").is_none());
 
     let resp = app
@@ -878,7 +946,8 @@ async fn test_end_to_end_gateway_admin_adapters_and_mcp() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let sbody: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let sbody: Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(crate::version::VERSION, env!("CARGO_PKG_VERSION"));
     assert_eq!(sbody["version"], json!(crate::version::VERSION));
     assert_eq!(sbody["configured_services"]["radarr"], json!(true));
@@ -898,9 +967,16 @@ async fn test_end_to_end_gateway_admin_adapters_and_mcp() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let set_http: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
-    assert_eq!(set_http["app"]["detected_url"], json!("http://192.168.1.50:8791"));
-    assert_eq!(set_http["app"]["effective_url"], json!("http://192.168.1.50:8791"));
+    let set_http: Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(
+        set_http["app"]["detected_url"],
+        json!("http://192.168.1.50:8791")
+    );
+    assert_eq!(
+        set_http["app"]["effective_url"],
+        json!("http://192.168.1.50:8791")
+    );
 
     let resp = app
         .clone()
@@ -917,10 +993,17 @@ async fn test_end_to_end_gateway_admin_adapters_and_mcp() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let set_https: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let set_https: Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     // Without RELAYARR_TRUST_PROXY=true, X-Forwarded-Proto must be ignored.
-    assert_eq!(set_https["app"]["detected_url"], json!("http://relayarr.example.com"));
-    assert_eq!(set_https["app"]["effective_url"], json!("http://relayarr.example.com"));
+    assert_eq!(
+        set_https["app"]["detected_url"],
+        json!("http://relayarr.example.com")
+    );
+    assert_eq!(
+        set_https["app"]["effective_url"],
+        json!("http://relayarr.example.com")
+    );
 
     // Create a read-only API key and verify GET works while POST returns 403
     let resp = app
@@ -936,7 +1019,8 @@ async fn test_end_to_end_gateway_admin_adapters_and_mcp() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::CREATED);
-    let kbody: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let kbody: Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     let ro_key = kbody["key"].as_str().unwrap().to_string();
 
     let resp = app
@@ -980,9 +1064,13 @@ async fn test_end_to_end_gateway_admin_adapters_and_mcp() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let set_body: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let set_body: Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(set_body["reloaded"], json!(true));
-    assert_eq!(set_body["settings"]["runtime_effective"]["radarr_timeout"], json!(22.0));
+    assert_eq!(
+        set_body["settings"]["runtime_effective"]["radarr_timeout"],
+        json!(22.0)
+    );
 
     // Verify MCP tool registry has all 27 tools + live RPC call over HTTP
     assert_eq!(tools_list().len(), 27);
@@ -994,10 +1082,17 @@ async fn test_end_to_end_gateway_admin_adapters_and_mcp() {
         let _ = axum::serve(gw_listener, gw_router).await;
     });
     let mcp_client = McpClient::new(format!("http://{gw_addr}"), admin_key.clone());
-    let init_resp = handle_rpc(&mcp_client, &json!({"jsonrpc":"2.0","id":1,"method":"initialize"}), None)
-        .await
-        .unwrap();
-    assert_eq!(init_resp["result"]["serverInfo"]["version"], json!(crate::version::VERSION));
+    let init_resp = handle_rpc(
+        &mcp_client,
+        &json!({"jsonrpc":"2.0","id":1,"method":"initialize"}),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        init_resp["result"]["serverInfo"]["version"],
+        json!(crate::version::VERSION)
+    );
 
     let call_resp = handle_rpc(
         &mcp_client,
@@ -1007,7 +1102,10 @@ async fn test_end_to_end_gateway_admin_adapters_and_mcp() {
     .await
     .unwrap();
     assert_eq!(call_resp["result"]["isError"], json!(false));
-    assert_eq!(call_resp["result"]["structuredContent"]["version"], json!(crate::version::VERSION));
+    assert_eq!(
+        call_resp["result"]["structuredContent"]["version"],
+        json!(crate::version::VERSION)
+    );
 
     // Create a Sonarr rule upgrading IMDb >= 9.0 to profile 6 (Ultra-HD), then POST /sonarr/api/v3/series
     let resp = app
@@ -1063,7 +1161,8 @@ async fn test_end_to_end_gateway_admin_adapters_and_mcp() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let added: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let added: Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(added["qualityProfileId"], json!(6));
 
     // Verify audit recorded the upgrade accurately
@@ -1079,7 +1178,8 @@ async fn test_end_to_end_gateway_admin_adapters_and_mcp() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let abody: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let abody: Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     let evs = abody["events"].as_array().unwrap();
     assert_eq!(evs.len(), 1);
     assert_eq!(evs[0]["title"], json!("Breaking Bad"));
@@ -1092,8 +1192,14 @@ async fn test_end_to_end_gateway_admin_adapters_and_mcp() {
 async fn test_first_run_setup_login_rate_limit_and_password_change() {
     let dir = TempDir::new().unwrap();
     let mut env = HashMap::new();
-    env.insert("RELAYARR_STATE_DIR".into(), dir.path().to_string_lossy().to_string());
-    env.insert("RADARR_POLICY_FILE".into(), repo_policy_path().to_string_lossy().to_string());
+    env.insert(
+        "RELAYARR_STATE_DIR".into(),
+        dir.path().to_string_lossy().to_string(),
+    );
+    env.insert(
+        "RADARR_POLICY_FILE".into(),
+        repo_policy_path().to_string_lossy().to_string(),
+    );
 
     let state = Arc::new(GatewayState::new(env).expect("setup mode init"));
     let app = build_router(Arc::clone(&state));
@@ -1101,10 +1207,16 @@ async fn test_first_run_setup_login_rate_limit_and_password_change() {
     // Fresh install detects setup_required=true
     let resp = app
         .clone()
-        .oneshot(Request::builder().uri("/admin/api/auth/session").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri("/admin/api/auth/session")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
-    let body: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let body: Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(body["setup_required"], json!(true));
     assert_eq!(body["authenticated"], json!(false));
 
@@ -1158,7 +1270,8 @@ async fn test_first_run_setup_login_rate_limit_and_password_change() {
         )
         .await
         .unwrap();
-    let body: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let body: Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(body["authenticated"], json!(true));
 
     // Password change bumps epoch and invalidates old cookie
@@ -1189,7 +1302,8 @@ async fn test_first_run_setup_login_rate_limit_and_password_change() {
         )
         .await
         .unwrap();
-    let body: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let body: Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(body["authenticated"], json!(false));
 
     // 8 failed logins trigger 429 rate limit
@@ -1220,7 +1334,12 @@ async fn test_first_run_setup_login_rate_limit_and_password_change() {
         .unwrap();
     assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(
-        limited.headers().get(http::header::RETRY_AFTER).unwrap().to_str().unwrap(),
+        limited
+            .headers()
+            .get(http::header::RETRY_AFTER)
+            .unwrap()
+            .to_str()
+            .unwrap(),
         "600"
     );
 }
@@ -1230,7 +1349,10 @@ fn test_rules_path_is_clean_and_isolated() {
     let dir = TempDir::new().unwrap();
     let policy = repo_policy_path().to_string_lossy().to_string();
     let mut env = HashMap::new();
-    env.insert("RELAYARR_STATE_DIR".into(), dir.path().to_string_lossy().to_string());
+    env.insert(
+        "RELAYARR_STATE_DIR".into(),
+        dir.path().to_string_lossy().to_string(),
+    );
     env.insert("RADARR_POLICY_FILE".into(), policy);
     env.insert("RELAYARR_RULES_FILE".into(), "rules.json".into());
     let err = match load_gateway_runtime(&env, None, None) {
@@ -1240,7 +1362,10 @@ fn test_rules_path_is_clean_and_isolated() {
     assert!(err.contains("Absolute"), "{err}");
 
     let settings = dir.path().join("settings.json");
-    env.insert("RELAYARR_RULES_FILE".into(), settings.to_string_lossy().to_string());
+    env.insert(
+        "RELAYARR_RULES_FILE".into(),
+        settings.to_string_lossy().to_string(),
+    );
     let err = match load_gateway_runtime(&env, None, None) {
         Err(e) => e,
         Ok(_) => panic!("rules path aliasing settings should be rejected"),
@@ -1249,7 +1374,10 @@ fn test_rules_path_is_clean_and_isolated() {
 
     let link = dir.path().join("rules-link.json");
     std::os::unix::fs::symlink(&settings, &link).unwrap();
-    env.insert("RELAYARR_RULES_FILE".into(), link.to_string_lossy().to_string());
+    env.insert(
+        "RELAYARR_RULES_FILE".into(),
+        link.to_string_lossy().to_string(),
+    );
     let err = match load_gateway_runtime(&env, None, None) {
         Err(e) => e,
         Ok(_) => panic!("symlinked rules path should be rejected"),
@@ -1261,8 +1389,14 @@ fn test_rules_path_is_clean_and_isolated() {
 fn test_generated_seerr_key_must_persist() {
     let dir = TempDir::new().unwrap();
     let mut env = HashMap::new();
-    env.insert("RELAYARR_STATE_DIR".into(), dir.path().to_string_lossy().to_string());
-    env.insert("RADARR_POLICY_FILE".into(), repo_policy_path().to_string_lossy().to_string());
+    env.insert(
+        "RELAYARR_STATE_DIR".into(),
+        dir.path().to_string_lossy().to_string(),
+    );
+    env.insert(
+        "RADARR_POLICY_FILE".into(),
+        repo_policy_path().to_string_lossy().to_string(),
+    );
     let rt = load_gateway_runtime(&env, None, None).unwrap();
     let saved = fs::read_to_string(dir.path().join("settings.json")).unwrap();
     assert!(saved.contains(&rt.seerr_key));
@@ -1305,9 +1439,18 @@ async fn test_initial_password_and_audit_offset() {
     let dir = TempDir::new().unwrap();
     let admin_key = "A".repeat(40);
     let mut env = HashMap::new();
-    env.insert("RELAYARR_STATE_DIR".into(), dir.path().to_string_lossy().to_string());
-    env.insert("RADARR_POLICY_FILE".into(), repo_policy_path().to_string_lossy().to_string());
-    env.insert("RELAYARR_ADMIN_KEY_FILE".into(), write_secret(&dir, "admin", &admin_key));
+    env.insert(
+        "RELAYARR_STATE_DIR".into(),
+        dir.path().to_string_lossy().to_string(),
+    );
+    env.insert(
+        "RADARR_POLICY_FILE".into(),
+        repo_policy_path().to_string_lossy().to_string(),
+    );
+    env.insert(
+        "RELAYARR_ADMIN_KEY_FILE".into(),
+        write_secret(&dir, "admin", &admin_key),
+    );
     let state = Arc::new(GatewayState::new(env).expect("admin-key gateway"));
     let app = build_router(Arc::clone(&state));
 
@@ -1318,7 +1461,9 @@ async fn test_initial_password_and_audit_offset() {
                 .method(Method::POST)
                 .uri("/admin/api/settings/password")
                 .header("X-Relayarr-Admin-Key", &admin_key)
-                .body(Body::from(r#"{"current_password":"","new_password":"first-password-123"}"#))
+                .body(Body::from(
+                    r#"{"current_password":"","new_password":"first-password-123"}"#,
+                ))
                 .unwrap(),
         )
         .await
@@ -1345,7 +1490,9 @@ async fn test_initial_password_and_audit_offset() {
                 .method(Method::POST)
                 .uri("/admin/api/settings/password")
                 .header("X-Relayarr-Admin-Key", &admin_key)
-                .body(Body::from(r#"{"current_password":"","new_password":"second-password-456"}"#))
+                .body(Body::from(
+                    r#"{"current_password":"","new_password":"second-password-456"}"#,
+                ))
                 .unwrap(),
         )
         .await
@@ -1454,7 +1601,10 @@ async fn test_single_listener_serves_both_planes() {
     assert!(!state.current().runtime.listeners_split);
     let app = build_router(state);
 
-    assert_eq!(oneshot_status(&app, "/healthz").await, StatusCode::NOT_FOUND);
+    assert_eq!(
+        oneshot_status(&app, "/healthz").await,
+        StatusCode::NOT_FOUND
+    );
     assert_eq!(
         oneshot_status(&app, "/radarr/api/v3/system/status").await,
         StatusCode::SERVICE_UNAVAILABLE
@@ -1494,7 +1644,10 @@ async fn test_single_listener_serves_both_planes() {
     assert_eq!(resp.status(), StatusCode::OK);
     let body = read_json(resp).await;
     assert!(body["error"].is_null());
-    assert_eq!(body["target"]["radarr"]["hostname"], json!("relayarr.example.com"));
+    assert_eq!(
+        body["target"]["radarr"]["hostname"],
+        json!("relayarr.example.com")
+    );
     assert_eq!(body["target"]["radarr"]["port"], json!(80));
     assert_eq!(body["target"]["radarr"]["urlBase"], json!("/radarr"));
 }
@@ -1550,7 +1703,10 @@ async fn test_split_listeners_isolate_planes() {
     assert_eq!(resp.status(), StatusCode::OK);
     let body = read_json(resp).await;
     assert!(body["error"].is_null(), "{body}");
-    assert_eq!(body["target"]["radarr"]["hostname"], json!("relayarr.example.com"));
+    assert_eq!(
+        body["target"]["radarr"]["hostname"],
+        json!("relayarr.example.com")
+    );
     assert_eq!(body["target"]["radarr"]["port"], json!(8791));
     assert_eq!(body["target"]["radarr"]["useSsl"], json!(false));
     assert_eq!(body["target"]["radarr"]["urlBase"], json!("/radarr"));
@@ -1565,9 +1721,7 @@ async fn test_split_listeners_isolate_planes() {
                 .uri("/admin/api/settings")
                 .header("X-Relayarr-Admin-Key", &admin_key)
                 .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"app":{"url":"https://relay.example.com"}}"#,
-                ))
+                .body(Body::from(r#"{"app":{"url":"https://relay.example.com"}}"#))
                 .unwrap(),
         )
         .await
@@ -1587,7 +1741,10 @@ async fn test_split_listeners_isolate_planes() {
     assert_eq!(resp.status(), StatusCode::OK);
     let body = read_json(resp).await;
     assert!(body["error"].is_null(), "{body}");
-    assert_eq!(body["target"]["radarr"]["hostname"], json!("relay.example.com"));
+    assert_eq!(
+        body["target"]["radarr"]["hostname"],
+        json!("relay.example.com")
+    );
     assert_eq!(body["target"]["radarr"]["port"], json!(8791));
     assert_eq!(body["target"]["radarr"]["useSsl"], json!(true));
     assert_eq!(body["target"]["radarr"]["urlBase"], json!("/radarr"));
@@ -1617,7 +1774,11 @@ async fn test_radarr_save_without_roots_stays_visible() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK, "{}", read_json(resp).await);
     let active = state.current();
-    let radarr = active.runtime.radarr.as_ref().expect("radarr stays configured");
+    let radarr = active
+        .runtime
+        .radarr
+        .as_ref()
+        .expect("radarr stays configured");
     assert!(radarr.allowed_root_folders.is_empty());
 
     let resp = app
@@ -1653,7 +1814,10 @@ async fn test_radarr_save_without_roots_stays_visible() {
         .unwrap();
     let body = read_json(resp).await;
     assert_eq!(body["results"]["sonarr"]["action"], json!("not_configured"));
-    assert_eq!(body["results"]["tautulli"]["action"], json!("not_configured"));
+    assert_eq!(
+        body["results"]["tautulli"]["action"],
+        json!("not_configured")
+    );
     assert!(body["results"].get("radarr").is_none());
 
     let resp = app

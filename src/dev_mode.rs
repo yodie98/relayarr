@@ -13,12 +13,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use rand::Rng;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use url::Url;
 
 use crate::admin;
@@ -44,7 +44,8 @@ fn random_hex(nbytes: usize) -> String {
 
 fn write_secret_if_missing(path: &Path, value: &str) -> Result<(), String> {
     if !path.exists() {
-        fs::write(path, format!("{value}\n")).map_err(|e| format!("write {}: {e}", path.display()))?;
+        fs::write(path, format!("{value}\n"))
+            .map_err(|e| format!("write {}: {e}", path.display()))?;
     }
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))
         .map_err(|e| format!("chmod {}: {e}", path.display()))
@@ -116,7 +117,10 @@ fn seed_state(
             patch.insert("app".to_string(), json!({ "url": app_url }));
         }
         if !oidc_provider.is_empty() {
-            patch.insert("admin".to_string(), json!({ "oidc_provider": oidc_provider }));
+            patch.insert(
+                "admin".to_string(),
+                json!({ "oidc_provider": oidc_provider }),
+            );
         }
         store.update(&Value::Object(patch))?;
     }
@@ -314,7 +318,11 @@ fn header_matches(headers: &HeaderMap, expected: &str) -> bool {
 }
 
 fn unauth_json() -> Response {
-    (StatusCode::UNAUTHORIZED, Json(json!({ "error": "Unauthorized" }))).into_response()
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({ "error": "Unauthorized" })),
+    )
+        .into_response()
 }
 
 // ---- Radarr Mock ----
@@ -401,7 +409,11 @@ async fn radarr_movie_item(
     if let Some(row) = movies.get(&mid) {
         return Json(row.clone()).into_response();
     }
-    (StatusCode::NOT_FOUND, Json(json!({ "message": "NotFound" }))).into_response()
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({ "message": "NotFound" })),
+    )
+        .into_response()
 }
 
 fn radarr_router(cfg: MockConfig) -> Router {
@@ -496,7 +508,11 @@ async fn sonarr_series_item(
     if let Some(row) = series.get(&sid) {
         return Json(row.clone()).into_response();
     }
-    (StatusCode::NOT_FOUND, Json(json!({ "message": "NotFound" }))).into_response()
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({ "message": "NotFound" })),
+    )
+        .into_response()
 }
 
 fn sonarr_router(cfg: MockConfig) -> Router {
@@ -570,7 +586,10 @@ async fn seerr_public() -> Response {
 
 async fn seerr_requests(State(cfg): State<MockConfig>, headers: HeaderMap) -> Response {
     if !header_matches(&headers, &cfg.seerr_cred) {
-        return seerr_resp(StatusCode::UNAUTHORIZED, json!({ "message": "Unauthorized" }));
+        return seerr_resp(
+            StatusCode::UNAUTHORIZED,
+            json!({ "message": "Unauthorized" }),
+        );
     }
     seerr_resp(
         StatusCode::OK,
@@ -602,7 +621,10 @@ async fn seerr_requests(State(cfg): State<MockConfig>, headers: HeaderMap) -> Re
 
 async fn seerr_radarr_get(State(cfg): State<MockConfig>, headers: HeaderMap) -> Response {
     if !header_matches(&headers, &cfg.seerr_cred) {
-        return seerr_resp(StatusCode::UNAUTHORIZED, json!({ "message": "Unauthorized" }));
+        return seerr_resp(
+            StatusCode::UNAUTHORIZED,
+            json!({ "message": "Unauthorized" }),
+        );
     }
     let st = cfg.seerr_state.lock().unwrap();
     seerr_resp(StatusCode::OK, Value::Array(st.radarr.clone()))
@@ -614,10 +636,16 @@ async fn seerr_radarr_post(
     Json(mut body): Json<Value>,
 ) -> Response {
     if !header_matches(&headers, &cfg.seerr_cred) {
-        return seerr_resp(StatusCode::UNAUTHORIZED, json!({ "message": "Unauthorized" }));
+        return seerr_resp(
+            StatusCode::UNAUTHORIZED,
+            json!({ "message": "Unauthorized" }),
+        );
     }
     if !seerr_csrf_ok(&headers) {
-        return seerr_resp(StatusCode::FORBIDDEN, json!({ "message": "invalid csrf token" }));
+        return seerr_resp(
+            StatusCode::FORBIDDEN,
+            json!({ "message": "invalid csrf token" }),
+        );
     }
     let mut st = cfg.seerr_state.lock().unwrap();
     let new_id = st
@@ -639,10 +667,16 @@ async fn seerr_radarr_put(
     Json(body): Json<Value>,
 ) -> Response {
     if !header_matches(&headers, &cfg.seerr_cred) {
-        return seerr_resp(StatusCode::UNAUTHORIZED, json!({ "message": "Unauthorized" }));
+        return seerr_resp(
+            StatusCode::UNAUTHORIZED,
+            json!({ "message": "Unauthorized" }),
+        );
     }
     if !seerr_csrf_ok(&headers) {
-        return seerr_resp(StatusCode::FORBIDDEN, json!({ "message": "invalid csrf token" }));
+        return seerr_resp(
+            StatusCode::FORBIDDEN,
+            json!({ "message": "invalid csrf token" }),
+        );
     }
     if body.get("id").is_some() {
         return seerr_resp(
@@ -667,7 +701,10 @@ async fn seerr_radarr_put(
 
 async fn seerr_sonarr_get(State(cfg): State<MockConfig>, headers: HeaderMap) -> Response {
     if !header_matches(&headers, &cfg.seerr_cred) {
-        return seerr_resp(StatusCode::UNAUTHORIZED, json!({ "message": "Unauthorized" }));
+        return seerr_resp(
+            StatusCode::UNAUTHORIZED,
+            json!({ "message": "Unauthorized" }),
+        );
     }
     let st = cfg.seerr_state.lock().unwrap();
     seerr_resp(StatusCode::OK, Value::Array(st.sonarr.clone()))
@@ -679,10 +716,16 @@ async fn seerr_sonarr_post(
     Json(mut body): Json<Value>,
 ) -> Response {
     if !header_matches(&headers, &cfg.seerr_cred) {
-        return seerr_resp(StatusCode::UNAUTHORIZED, json!({ "message": "Unauthorized" }));
+        return seerr_resp(
+            StatusCode::UNAUTHORIZED,
+            json!({ "message": "Unauthorized" }),
+        );
     }
     if !seerr_csrf_ok(&headers) {
-        return seerr_resp(StatusCode::FORBIDDEN, json!({ "message": "invalid csrf token" }));
+        return seerr_resp(
+            StatusCode::FORBIDDEN,
+            json!({ "message": "invalid csrf token" }),
+        );
     }
     let mut st = cfg.seerr_state.lock().unwrap();
     let new_id = st
@@ -704,10 +747,16 @@ async fn seerr_sonarr_put(
     Json(body): Json<Value>,
 ) -> Response {
     if !header_matches(&headers, &cfg.seerr_cred) {
-        return seerr_resp(StatusCode::UNAUTHORIZED, json!({ "message": "Unauthorized" }));
+        return seerr_resp(
+            StatusCode::UNAUTHORIZED,
+            json!({ "message": "Unauthorized" }),
+        );
     }
     if !seerr_csrf_ok(&headers) {
-        return seerr_resp(StatusCode::FORBIDDEN, json!({ "message": "invalid csrf token" }));
+        return seerr_resp(
+            StatusCode::FORBIDDEN,
+            json!({ "message": "invalid csrf token" }),
+        );
     }
     if body.get("id").is_some() {
         return seerr_resp(
@@ -736,10 +785,16 @@ async fn seerr_test(
     AxumPath(svc): AxumPath<String>,
 ) -> Response {
     if !header_matches(&headers, &cfg.seerr_cred) {
-        return seerr_resp(StatusCode::UNAUTHORIZED, json!({ "message": "Unauthorized" }));
+        return seerr_resp(
+            StatusCode::UNAUTHORIZED,
+            json!({ "message": "Unauthorized" }),
+        );
     }
     if !seerr_csrf_ok(&headers) {
-        return seerr_resp(StatusCode::FORBIDDEN, json!({ "message": "invalid csrf token" }));
+        return seerr_resp(
+            StatusCode::FORBIDDEN,
+            json!({ "message": "invalid csrf token" }),
+        );
     }
     if svc == "radarr" {
         seerr_resp(
@@ -762,7 +817,10 @@ async fn seerr_test(
 
 async fn seerr_tautulli_get(State(cfg): State<MockConfig>, headers: HeaderMap) -> Response {
     if !header_matches(&headers, &cfg.seerr_cred) {
-        return seerr_resp(StatusCode::UNAUTHORIZED, json!({ "message": "Unauthorized" }));
+        return seerr_resp(
+            StatusCode::UNAUTHORIZED,
+            json!({ "message": "Unauthorized" }),
+        );
     }
     let st = cfg.seerr_state.lock().unwrap();
     seerr_resp(StatusCode::OK, st.tautulli.clone())
@@ -774,10 +832,16 @@ async fn seerr_tautulli_post(
     Json(body): Json<Value>,
 ) -> Response {
     if !header_matches(&headers, &cfg.seerr_cred) {
-        return seerr_resp(StatusCode::UNAUTHORIZED, json!({ "message": "Unauthorized" }));
+        return seerr_resp(
+            StatusCode::UNAUTHORIZED,
+            json!({ "message": "Unauthorized" }),
+        );
     }
     if !seerr_csrf_ok(&headers) {
-        return seerr_resp(StatusCode::FORBIDDEN, json!({ "message": "invalid csrf token" }));
+        return seerr_resp(
+            StatusCode::FORBIDDEN,
+            json!({ "message": "invalid csrf token" }),
+        );
     }
     let mut st = cfg.seerr_state.lock().unwrap();
     if let (Some(dst), Some(src)) = (st.tautulli.as_object_mut(), body.as_object()) {
@@ -820,7 +884,11 @@ pub async fn run_dev(args: &[String]) -> Result<(), String> {
     for arg in args {
         match arg.as_str() {
             "--reset" => reset = true,
-            other => return Err(format!("Unknown dev argument: {other} (usage: relayarr dev [--reset])")),
+            other => {
+                return Err(format!(
+                    "Unknown dev argument: {other} (usage: relayarr dev [--reset])"
+                ));
+            }
         }
     }
 
@@ -890,7 +958,9 @@ pub async fn run_dev(args: &[String]) -> Result<(), String> {
     let pw_hash_file = secrets_dir.join("admin-password-hash");
     let explicit_pw = env_in.get("DEV_ADMIN_PASSWORD").filter(|s| !s.is_empty());
     if !pw_hash_file.exists() || explicit_pw.is_some() {
-        let dev_pw = explicit_pw.map(String::as_str).unwrap_or("dev-password-123");
+        let dev_pw = explicit_pw
+            .map(String::as_str)
+            .unwrap_or("dev-password-123");
         write_secret_always(&pw_hash_file, &hash_password(dev_pw))?;
     }
     let pw_hash = fs::read_to_string(&pw_hash_file)
@@ -922,7 +992,13 @@ pub async fn run_dev(args: &[String]) -> Result<(), String> {
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
 
-    seed_state(&state_dir, &seerr_url, &seerr_cred, &app_url, &oidc_provider)?;
+    seed_state(
+        &state_dir,
+        &seerr_url,
+        &seerr_cred,
+        &app_url,
+        &oidc_provider,
+    )?;
 
     // Also inspect persisted settings.json in case Seerr credential was already seeded.
     let active_seerr_cred = SettingsStore::open(state_dir.join("settings.json"))
@@ -1056,7 +1132,10 @@ pub async fn run_dev(args: &[String]) -> Result<(), String> {
     );
     gw_env.insert(
         "TAUTULLI_KEY_FILE".into(),
-        secrets_dir.join("tautulli-backend").to_string_lossy().into(),
+        secrets_dir
+            .join("tautulli-backend")
+            .to_string_lossy()
+            .into(),
     );
     gw_env.insert(
         "RADARR_POLICY_FILE".into(),
@@ -1099,12 +1178,14 @@ pub async fn run_dev(args: &[String]) -> Result<(), String> {
     );
     gw_env.insert(
         "RELAYARR_OIDC_CLIENT_ID".into(),
-        env_in.get("DEV_OIDC_CLIENT_ID").cloned().unwrap_or_default(),
+        env_in
+            .get("DEV_OIDC_CLIENT_ID")
+            .cloned()
+            .unwrap_or_default(),
     );
 
     let gw_state = Arc::new(
-        GatewayState::new(gw_env)
-            .map_err(|e| format!("Dev gateway failed to initialize: {e}"))?,
+        GatewayState::new(gw_env).map_err(|e| format!("Dev gateway failed to initialize: {e}"))?,
     );
     let gw_router = admin::build_router(gw_state);
     let gw_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), gateway_port);

@@ -4,11 +4,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::util::{atomic_write_0600, ct_eq_str, now_secs, sha256_hex};
 
@@ -39,7 +39,10 @@ impl ApiKeyStore {
                     .into_iter()
                     .filter_map(|v| {
                         let obj = v.as_object()?;
-                        let id = obj.get("id").and_then(|x| x.as_str()).filter(|s| !s.is_empty())?;
+                        let id = obj
+                            .get("id")
+                            .and_then(|x| x.as_str())
+                            .filter(|s| !s.is_empty())?;
                         let key_hash = obj
                             .get("key_hash")
                             .and_then(|x| x.as_str())
@@ -62,9 +65,18 @@ impl ApiKeyStore {
                             name,
                             key_hash: key_hash.to_string(),
                             access: access.to_string(),
-                            created_at: obj.get("created_at").and_then(|x| x.as_f64()).unwrap_or(0.0),
-                            last_used_at: obj.get("last_used_at").and_then(|x| x.as_f64()).unwrap_or(0.0),
-                            revoked: obj.get("revoked").and_then(|x| x.as_bool()).unwrap_or(false),
+                            created_at: obj
+                                .get("created_at")
+                                .and_then(|x| x.as_f64())
+                                .unwrap_or(0.0),
+                            last_used_at: obj
+                                .get("last_used_at")
+                                .and_then(|x| x.as_f64())
+                                .unwrap_or(0.0),
+                            revoked: obj
+                                .get("revoked")
+                                .and_then(|x| x.as_bool())
+                                .unwrap_or(false),
                         })
                     })
                     .collect(),

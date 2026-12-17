@@ -5,14 +5,14 @@ use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hmac::{Hmac, KeyInit, Mac};
 use http::HeaderMap;
 use jsonwebtoken::jwk::JwkSet;
-use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
+use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use rand::Rng;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::Sha256;
 use tokio::sync::RwLock as AsyncRwLock;
 
@@ -322,7 +322,11 @@ impl AdminConfig {
         let Some(obj) = claims.as_object() else {
             return false;
         };
-        if let Some(azp) = obj.get("azp").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        if let Some(azp) = obj
+            .get("azp")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
             return azp == self.oidc_client_id;
         }
         if let Some(cid) = obj
@@ -364,11 +368,21 @@ impl AdminConfig {
         if !allowed_users.is_empty() {
             let mut candidates = Vec::new();
             for key in ["sub", "preferred_username"] {
-                if let Some(s) = obj.get(key).and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(s) = obj
+                    .get(key)
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
                     candidates.push(s.to_lowercase());
                 }
             }
-            if let Some(email) = obj.get("email").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(email) = obj
+                .get("email")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 if obj.get("email_verified").and_then(|v| v.as_bool()) != Some(false) {
                     candidates.push(email.to_lowercase());
                 }
@@ -420,7 +434,11 @@ impl AdminConfig {
                 "{}/.well-known/openid-configuration",
                 self.oidc_issuer.trim_end_matches('/')
             );
-            let r = client.get(&disc_url).send().await.map_err(|e| e.to_string())?;
+            let r = client
+                .get(&disc_url)
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
             if !r.status().is_success() {
                 return Err(format!("OIDC discovery HTTP {}", r.status()));
             }
@@ -447,7 +465,11 @@ impl AdminConfig {
         Ok(set)
     }
 
-    fn decode_with_jwks(&self, token: &str, jwks: &JwkSet) -> Result<Option<String>, jsonwebtoken::errors::ErrorKind> {
+    fn decode_with_jwks(
+        &self,
+        token: &str,
+        jwks: &JwkSet,
+    ) -> Result<Option<String>, jsonwebtoken::errors::ErrorKind> {
         let header = decode_header(token).map_err(|e| e.into_kind())?;
         let allowed_algs = [
             Algorithm::RS256,
@@ -535,7 +557,10 @@ pub async fn resolve_principal(headers: &HeaderMap, cfg: &AdminConfig) -> Option
         }
     }
     let mut bearer_token = String::new();
-    if let Some(auth) = headers.get(http::header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
+    if let Some(auth) = headers
+        .get(http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    {
         if auth.len() > 7 && auth[..7].eq_ignore_ascii_case("bearer ") {
             bearer_token = auth[7..].trim().to_string();
             if let Some(principal) = cfg.verify_jwt(&bearer_token).await {
@@ -544,7 +569,10 @@ pub async fn resolve_principal(headers: &HeaderMap, cfg: &AdminConfig) -> Option
         }
     }
     let mut candidates = Vec::new();
-    if let Some(presented) = headers.get("x-relayarr-admin-key").and_then(|v| v.to_str().ok()) {
+    if let Some(presented) = headers
+        .get("x-relayarr-admin-key")
+        .and_then(|v| v.to_str().ok())
+    {
         if !presented.is_empty() {
             candidates.push(presented.to_string());
         }
@@ -639,7 +667,10 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert("x-forwarded-for", "203.0.113.5".parse().unwrap());
         if !trust_proxy_headers() {
-            assert_eq!(LoginRateLimiter::client_key(Some(peer), &headers), "127.0.0.1");
+            assert_eq!(
+                LoginRateLimiter::client_key(Some(peer), &headers),
+                "127.0.0.1"
+            );
         }
     }
 }

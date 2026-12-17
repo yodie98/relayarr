@@ -118,7 +118,8 @@ pub fn is_valid_canonical_posix_root(p: &str) -> bool {
 /// Validate service URL (`radarr`, `sonarr`, `tautulli`, `tmdb`).
 pub fn validate_service_url(service: &str, raw: &str) -> Result<String, String> {
     if service == "tmdb" {
-        let u = Url::parse(raw).map_err(|_| "tmdb base_url must be a clean https URL".to_string())?;
+        let u =
+            Url::parse(raw).map_err(|_| "tmdb base_url must be a clean https URL".to_string())?;
         if u.scheme() != "https"
             || u.host_str().is_none()
             || !u.username().is_empty()
@@ -162,7 +163,8 @@ pub fn validate_service_url(service: &str, raw: &str) -> Result<String, String> 
         _ => return Err(err()),
     };
     let scheme_ok = u.scheme() == "https" || (u.scheme() == "http" && is_local_http_host(host));
-    let has_userinfo = !u.username().is_empty() || u.password().is_some() || with_scheme.contains('@');
+    let has_userinfo =
+        !u.username().is_empty() || u.password().is_some() || with_scheme.contains('@');
     if has_userinfo || !scheme_ok || u.port() == Some(0) {
         return Err(err());
     }
@@ -178,8 +180,12 @@ pub fn build_service_http_client(raw: &str, timeout_secs: f64) -> Result<reqwest
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs_f64(timeout_secs.max(1.0)));
     if url.scheme() == "http" {
-        let host = url.host_str().ok_or_else(|| "Invalid service URL".to_string())?;
-        let port = url.port_or_known_default().ok_or_else(|| "Invalid service URL".to_string())?;
+        let host = url
+            .host_str()
+            .ok_or_else(|| "Invalid service URL".to_string())?;
+        let port = url
+            .port_or_known_default()
+            .ok_or_else(|| "Invalid service URL".to_string())?;
         // `host_str` keeps the brackets around an IPv6 literal.
         let bare = host
             .strip_prefix('[')
@@ -196,7 +202,11 @@ pub fn build_service_http_client(raw: &str, timeout_secs: f64) -> Result<reqwest
                 .to_socket_addrs()
                 .map_err(|_| "Unable to resolve private HTTP service host".to_string())?
                 .collect();
-            if addrs.is_empty() || addrs.iter().any(|a| !is_local_http_host(&a.ip().to_string())) {
+            if addrs.is_empty()
+                || addrs
+                    .iter()
+                    .any(|a| !is_local_http_host(&a.ip().to_string()))
+            {
                 return Err(
                     "Plaintext service host resolves outside private address ranges".to_string(),
                 );
@@ -204,15 +214,21 @@ pub fn build_service_http_client(raw: &str, timeout_secs: f64) -> Result<reqwest
             builder = builder.resolve_to_addrs(bare, &addrs);
         }
     }
-    builder.build().map_err(|_| "Unable to build service HTTP client".to_string())
+    builder
+        .build()
+        .map_err(|_| "Unable to build service HTTP client".to_string())
 }
 
 /// Validate public/app/seerr/webhook URL (http or https, no userinfo/query/fragment).
 pub fn validate_app_url(raw: &str) -> Result<String, String> {
-    if raw.chars().any(|c| matches!(c, '?' | '#' | '%' | '\\') || c.is_whitespace() || (c as u32) < 32) {
+    if raw
+        .chars()
+        .any(|c| matches!(c, '?' | '#' | '%' | '\\') || c.is_whitespace() || (c as u32) < 32)
+    {
         return Err("app.url must be a clean absolute http(s) URL".to_string());
     }
-    let u = Url::parse(raw).map_err(|_| "app.url must be a clean absolute http(s) URL".to_string())?;
+    let u =
+        Url::parse(raw).map_err(|_| "app.url must be a clean absolute http(s) URL".to_string())?;
     let has_userinfo = !u.username().is_empty() || u.password().is_some() || raw.contains('@');
     if (u.scheme() != "http" && u.scheme() != "https")
         || u.host_str().is_none()
@@ -271,7 +287,8 @@ pub fn load_secret_file(path_str: &str) -> Result<(String, (u64, u64)), String> 
         if parent.as_os_str().is_empty() || parent == Path::new("/") {
             break;
         }
-        let meta = fs::symlink_metadata(parent).map_err(|_| "Secret file parent inaccessible".to_string())?;
+        let meta = fs::symlink_metadata(parent)
+            .map_err(|_| "Secret file parent inaccessible".to_string())?;
         if meta.file_type().is_symlink() {
             return Err("Secret file parent may not be a symlink".to_string());
         }
@@ -282,7 +299,9 @@ pub fn load_secret_file(path_str: &str) -> Result<(String, (u64, u64)), String> 
         .custom_flags(libc::O_NOFOLLOW)
         .open(p)
         .map_err(|_| "Unable to open secret file".to_string())?;
-    let meta = file.metadata().map_err(|_| "Unable to stat secret file".to_string())?;
+    let meta = file
+        .metadata()
+        .map_err(|_| "Unable to stat secret file".to_string())?;
     if !meta.file_type().is_file() {
         return Err("Secret file must be a regular file".to_string());
     }
@@ -447,7 +466,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn upstream_http_allowlist_blocks_link_local_and_public_allows_private_cgnat_and_internal_dns() {
+    fn upstream_http_allowlist_blocks_link_local_and_public_allows_private_cgnat_and_internal_dns()
+    {
         // Allowed plaintext http hosts
         assert!(validate_service_url("radarr", "http://127.0.0.1:7878/api/v3").is_ok());
         assert!(validate_service_url("radarr", "http://localhost:7878/api/v3").is_ok());
@@ -495,7 +515,8 @@ mod tests {
     fn service_http_client_rejects_public_targets() {
         assert!(build_service_http_client("http://127.0.0.1:7878/api/v3", 5.0).is_ok());
         assert!(build_service_http_client("http://[::1]:7878/api/v3", 5.0).is_ok());
-        let v6_public = build_service_http_client("http://[2001:db8::1]:7878/api/v3", 5.0).unwrap_err();
+        let v6_public =
+            build_service_http_client("http://[2001:db8::1]:7878/api/v3", 5.0).unwrap_err();
         assert!(v6_public.contains("private address"), "{v6_public}");
         let literal = build_service_http_client("http://192.0.2.1:7878/api/v3", 5.0).unwrap_err();
         assert!(literal.contains("private address"), "{literal}");
