@@ -1,9 +1,14 @@
 # Changelog
 
-## Unreleased
+## v0.2.12
 
 - **Per-service caller keys.** Rolling a key on a Seerr service row generates a new random key for that service only and writes it onto the matching Seerr server. A shared key is no longer labeled as Tautulli.
 - **Request origin.** A blocked call records the connecting IP and, when Traefik or another proxy sends one, the forwarded client address. The activity card shows `client via proxy` when those differ. Origin is kept when the other detail is too long for the audit record.
+- **Admin CSRF and security headers.** Mutating `/admin/api/` requests enforce `Sec-Fetch-Site`, `Origin`, and `Referer` checks (requiring a same-origin signal on cookie-authenticated mutations), and admin UI/API responses set `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, and `Content-Security-Policy` headers.
+- **Settings and login hardening.** Direct `admin.password_hash` writes via `PUT /admin/api/settings` are rejected for all principals (use `POST /admin/api/settings/password`), `LoginRateLimiter` caps buckets and per-key hits to bound memory, and `X-Forwarded-Host` is only honored when `RELAYARR_TRUST_PROXY` is enabled.
+- **Seerr server override check.** `POST /admin/api/seerr/servers` validates override URLs and requires an explicit API key whenever a different URL is supplied instead of reusing the saved Seerr key.
+- **MCP hardening.** MCP tools validate `rule_id` and `key_id` path segments, pass `service` as a query parameter, forward credentials via `Authorization: Bearer`, and enforce `Sec-Fetch-Site`/`Origin` on HTTP POST endpoints.
+- **Outbound URLs and OIDC JWKS.** `validate_app_url` rejects link-local (including cloud metadata) and unspecified IPs, notification senders validate webhook/ntfy URLs and ntfy topic segments before sending, and forced OIDC JWKS refreshes enforce a 30-second cooldown and discovery URL validation.
 
 ## v0.2.11
 
