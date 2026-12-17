@@ -18,7 +18,7 @@ use tower::ServiceExt;
 use crate::actions::{classify_request, is_allowed_in, should_notify_denied_in};
 use crate::admin::{
     BlockedCall, build_admin_router, build_data_router, build_router, classify_blocked_call,
-    extract_arr_target, route_template,
+    extract_arr_target, forwarded_client, route_template,
 };
 use crate::api_keys::ApiKeyStore;
 use crate::audit::{AuditLog, AuditMeta, AuditQuery, humanize_reason};
@@ -515,6 +515,18 @@ fn test_audit_and_journal_and_api_keys() {
     assert!(keys.find_by_hash(&rec.key_hash).is_some());
     assert!(keys.revoke(&rec.id).unwrap());
     assert!(keys.find_by_hash(&rec.key_hash).is_none());
+}
+
+#[test]
+fn test_forwarded_client_takes_the_first_address() {
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        "x-forwarded-for",
+        "203.0.113.10, 172.18.0.5".parse().unwrap(),
+    );
+    assert_eq!(forwarded_client(&headers).as_deref(), Some("203.0.113.10"));
+    headers.insert("x-forwarded-for", "not a host".parse().unwrap());
+    assert!(forwarded_client(&headers).is_none());
 }
 
 #[test]

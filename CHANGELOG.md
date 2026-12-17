@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Per-service caller keys.** Rolling a key on a Seerr service row generates a new random key for that service only and writes it onto the matching Seerr server. A shared key is no longer labeled as Tautulli.
+- **Request origin.** A blocked call records the connecting IP and, when Traefik or another proxy sends one, the forwarded client address. The activity card shows `client via proxy` when those differ. Origin is kept when the other detail is too long for the audit record.
 
 ## v0.2.11
 

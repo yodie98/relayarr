@@ -436,15 +436,35 @@ fn matched_caller(rt: &GatewayRuntime, presented: &str) -> String {
     "unknown".to_string()
 }
 
+pub(crate) fn forwarded_client(headers: &HeaderMap) -> Option<String> {
+    let raw = plain_header(headers, "x-forwarded-for", 200)
+        .or_else(|| plain_header(headers, "x-real-ip", 80))?;
+    let first = raw.split(',').next()?.trim();
+    if first.is_empty() || first.len() > 64 {
+        return None;
+    }
+    if !first
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '[' | ']'))
+    {
+        return None;
+    }
+    Some(first.to_string())
+}
+
 fn audit_context_json(
     mut ctx: Map<String, Value>,
     client: Option<String>,
+    forwarded: Option<String>,
     host: Option<String>,
     ua: Option<String>,
     cmd: Option<String>,
 ) -> Option<String> {
     if let Some(client) = client.filter(|s| !s.is_empty() && s != "unknown") {
         ctx.insert("client".to_string(), json!(clip_chars(&client, 64)));
+    }
+    if let Some(forwarded) = forwarded.filter(|s| !s.is_empty()) {
+        ctx.insert("forwarded".to_string(), json!(clip_chars(&forwarded, 64)));
     }
     if let Some(host) = host {
         ctx.insert("host".to_string(), json!(clip_chars(&host, 80)));
@@ -462,11 +482,20 @@ fn audit_context_json(
     if ctx.is_empty() {
         return None;
     }
-    let text = Value::Object(ctx).to_string();
-    if text.chars().count() > 500 {
-        return None;
+    // The audit column keeps 500 characters. Drop optional detail before
+    // discarding the origin and path.
+    for key in ["ua", "cmd", "host"] {
+        let text = Value::Object(ctx.clone()).to_string();
+        if text.chars().count() <= 500 {
+            return Some(text);
+        }
+        ctx.remove(key);
     }
-    Some(text)
+    let text = Value::Object(ctx).to_string();
+    if text.chars().count() <= 500 {
+        return Some(text);
+    }
+    None
 }
 
 async fn audit_middleware(
@@ -507,9 +536,10 @@ async fn audit_middleware(
         key_src,
         matched,
     });
-    let client = crate::auth::LoginRateLimiter::client_key(peer, &headers);
+    let client = peer.map(|a| a.ip().to_string()).filter(|s| !s.is_empty());
+    let forwarded = forwarded_client(&headers);
     let meta = AuditMeta {
-        context: audit_context_json(ctx, Some(client), host, ua, cmd.clone()),
+        context: audit_context_json(ctx, client, forwarded, host, ua, cmd.clone()),
         ..AuditMeta::default()
     };
 
