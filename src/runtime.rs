@@ -236,6 +236,29 @@ fn env_nonempty<'a>(env: &'a HashMap<String, String>, key: &str) -> Option<&'a s
     env.get(key).map(String::as_str).filter(|s| !s.is_empty())
 }
 
+/// Fingerprints of caller keys. A key used by more than one service, including
+/// the shared Seerr key copied onto each service, is not labeled as the last
+/// service inserted. Unique per-service keys keep their own label.
+pub(crate) fn index_caller_keys(pairs: &[(&str, &str)], shared: &str) -> HashMap<String, String> {
+    let mut map: HashMap<String, String> = HashMap::new();
+    for (label, key) in pairs {
+        if key.is_empty() || (!shared.is_empty() && *key == shared) {
+            continue;
+        }
+        let fp = fingerprint(key);
+        match map.get(&fp) {
+            Some(existing) if existing.as_str() != *label => {
+                map.insert(fp, "shared".to_string());
+            }
+            Some(_) => {}
+            None => {
+                map.insert(fp, (*label).to_string());
+            }
+        }
+    }
+    map
+}
+
 fn parse_env_roots(env: &HashMap<String, String>, key: &str) -> Result<Vec<String>, String> {
     let raw = env_nonempty(env, key).ok_or_else(|| format!("{key} required"))?;
     let val = parse_json_strict(raw.as_bytes())?;
@@ -667,16 +690,17 @@ pub fn load_gateway_runtime(
 
     let rules_store = existing_rules.unwrap_or_else(|| Arc::new(RulesStore::open(&rules_path)));
 
-    let mut caller_fps = HashMap::new();
+    let mut pairs = Vec::new();
     if let Some(ref r) = radarr {
-        caller_fps.insert(fingerprint(&r.caller_key), "radarr".to_string());
+        pairs.push(("radarr", r.caller_key.as_str()));
     }
     if let Some(ref s) = sonarr {
-        caller_fps.insert(fingerprint(&s.caller_key), "sonarr".to_string());
+        pairs.push(("sonarr", s.caller_key.as_str()));
     }
     if let Some(ref t) = tautulli {
-        caller_fps.insert(fingerprint(&t.caller_key), "tautulli".to_string());
+        pairs.push(("tautulli", t.caller_key.as_str()));
     }
+    let mut caller_fps = index_caller_keys(&pairs, &shared_seerr);
 
     let mut admin = None;
     let mut audit = None;

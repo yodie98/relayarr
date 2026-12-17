@@ -57,7 +57,7 @@ function eventContext(e: any): Record<string, string> {
   const ctx = e?.context;
   if (!ctx || typeof ctx !== "object") return {};
   const out: Record<string, string> = {};
-  for (const key of ["path", "service", "client", "host", "ua", "key", "key_src", "cmd"]) {
+  for (const key of ["path", "service", "client", "forwarded", "host", "ua", "key", "key_src", "cmd"]) {
     if (typeof ctx[key] === "string" && ctx[key]) out[key] = ctx[key];
   }
   return out;
@@ -297,10 +297,14 @@ export function AuditEventDialog({
             </>
           )}
 
-          {ctx.client && (
+          {(ctx.forwarded || ctx.client) && (
             <>
               <dt className="text-muted-foreground">From</dt>
-              <dd className="font-mono">{ctx.client}</dd>
+              <dd className="break-all font-mono">
+                {ctx.forwarded && ctx.client && ctx.forwarded !== ctx.client
+                  ? `${ctx.forwarded} via ${ctx.client}`
+                  : (ctx.forwarded || ctx.client)}
+              </dd>
             </>
           )}
 

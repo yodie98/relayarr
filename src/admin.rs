@@ -14,6 +14,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete, get, post, put};
 use axum::{Json, Router};
+use rand::Rng;
 use regex::Regex;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Map, Value, json};
@@ -36,7 +37,7 @@ use crate::runtime::{ActiveGateway, GatewayRuntime, GatewayState};
 use crate::seerr_admin::{SeerrAdminClient, match_seerr_request};
 use crate::util::{
     as_pos_i64, as_strict_i64, build_service_http_client, ct_eq_str, fingerprint, now_secs,
-    sha256_hex, validate_app_url, validate_service_url,
+    parse_json_strict, sha256_hex, validate_app_url, validate_service_url,
 };
 use crate::version::{VERSION, get_revision};
 
@@ -435,15 +436,35 @@ fn matched_caller(rt: &GatewayRuntime, presented: &str) -> String {
     "unknown".to_string()
 }
 
+pub(crate) fn forwarded_client(headers: &HeaderMap) -> Option<String> {
+    let raw = plain_header(headers, "x-forwarded-for", 200)
+        .or_else(|| plain_header(headers, "x-real-ip", 80))?;
+    let first = raw.split(',').next()?.trim();
+    if first.is_empty() || first.len() > 64 {
+        return None;
+    }
+    if !first
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '[' | ']'))
+    {
+        return None;
+    }
+    Some(first.to_string())
+}
+
 fn audit_context_json(
     mut ctx: Map<String, Value>,
     client: Option<String>,
+    forwarded: Option<String>,
     host: Option<String>,
     ua: Option<String>,
     cmd: Option<String>,
 ) -> Option<String> {
     if let Some(client) = client.filter(|s| !s.is_empty() && s != "unknown") {
         ctx.insert("client".to_string(), json!(clip_chars(&client, 64)));
+    }
+    if let Some(forwarded) = forwarded.filter(|s| !s.is_empty()) {
+        ctx.insert("forwarded".to_string(), json!(clip_chars(&forwarded, 64)));
     }
     if let Some(host) = host {
         ctx.insert("host".to_string(), json!(clip_chars(&host, 80)));
@@ -461,11 +482,20 @@ fn audit_context_json(
     if ctx.is_empty() {
         return None;
     }
-    let text = Value::Object(ctx).to_string();
-    if text.chars().count() > 500 {
-        return None;
+    // The audit column keeps 500 characters. Drop optional detail before
+    // discarding the origin and path.
+    for key in ["ua", "cmd", "host"] {
+        let text = Value::Object(ctx.clone()).to_string();
+        if text.chars().count() <= 500 {
+            return Some(text);
+        }
+        ctx.remove(key);
     }
-    Some(text)
+    let text = Value::Object(ctx).to_string();
+    if text.chars().count() <= 500 {
+        return Some(text);
+    }
+    None
 }
 
 async fn audit_middleware(
@@ -506,9 +536,10 @@ async fn audit_middleware(
         key_src,
         matched,
     });
-    let client = crate::auth::LoginRateLimiter::client_key(peer, &headers);
+    let client = peer.map(|a| a.ip().to_string()).filter(|s| !s.is_empty());
+    let forwarded = forwarded_client(&headers);
     let meta = AuditMeta {
-        context: audit_context_json(ctx, Some(client), host, ua, cmd.clone()),
+        context: audit_context_json(ctx, client, forwarded, host, ua, cmd.clone()),
         ..AuditMeta::default()
     };
 
@@ -3924,6 +3955,66 @@ fn seerr_enrollment_base(
     Ok(u.as_str().trim_end_matches('/').to_string())
 }
 
+fn service_caller_key(rt: &GatewayRuntime, service: &str) -> String {
+    match service {
+        "radarr" => rt
+            .radarr
+            .as_ref()
+            .map(|r| r.caller_key.clone())
+            .unwrap_or_default(),
+        "sonarr" => rt
+            .sonarr
+            .as_ref()
+            .map(|s| s.caller_key.clone())
+            .unwrap_or_default(),
+        "tautulli" => rt
+            .tautulli
+            .as_ref()
+            .map(|t| t.caller_key.clone())
+            .unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+fn service_configured(rt: &GatewayRuntime, service: &str) -> bool {
+    match service {
+        "radarr" => rt.radarr.is_some(),
+        "sonarr" => rt.sonarr.is_some(),
+        "tautulli" => rt.tautulli.is_some(),
+        _ => false,
+    }
+}
+
+fn random_caller_key(rt: &GatewayRuntime) -> String {
+    let mut taken = Vec::new();
+    if !rt.seerr_key.is_empty() {
+        taken.push(rt.seerr_key.clone());
+    }
+    for svc in ["radarr", "sonarr", "tautulli"] {
+        let key = service_caller_key(rt, svc);
+        if !key.is_empty() {
+            taken.push(key);
+        }
+        let backend = match svc {
+            "radarr" => rt.radarr.as_ref().map(|r| r.backend_key.clone()),
+            "sonarr" => rt.sonarr.as_ref().map(|s| s.backend_key.clone()),
+            "tautulli" => rt.tautulli.as_ref().map(|t| t.backend_key.clone()),
+            _ => None,
+        };
+        if let Some(b) = backend.filter(|s| !s.is_empty()) {
+            taken.push(b);
+        }
+    }
+    loop {
+        let mut bytes = [0u8; 24];
+        rand::rng().fill_bytes(&mut bytes);
+        let key = hex::encode(bytes);
+        if !taken.iter().any(|existing| existing == &key) {
+            return key;
+        }
+    }
+}
+
 fn seerr_target(
     rt: &GatewayRuntime,
     headers: &HeaderMap,
@@ -3946,28 +4037,7 @@ fn seerr_target(
         "tautulli" => "/tautulli",
         _ => "",
     };
-    let api_key = if !rt.seerr_key.is_empty() {
-        rt.seerr_key.clone()
-    } else {
-        match service {
-            "radarr" => rt
-                .radarr
-                .as_ref()
-                .map(|r| r.caller_key.clone())
-                .unwrap_or_default(),
-            "sonarr" => rt
-                .sonarr
-                .as_ref()
-                .map(|s| s.caller_key.clone())
-                .unwrap_or_default(),
-            "tautulli" => rt
-                .tautulli
-                .as_ref()
-                .map(|t| t.caller_key.clone())
-                .unwrap_or_default(),
-            _ => String::new(),
-        }
-    };
+    let api_key = service_caller_key(rt, service);
     Ok(SeerrTarget {
         hostname: host,
         port,
@@ -4301,6 +4371,191 @@ async fn ep_seerr_servers(
         }
     };
     Json(out).into_response()
+}
+
+async fn push_rolled_key(
+    client: &SeerrAdminClient,
+    svc: &str,
+    target: &SeerrTarget,
+) -> Result<&'static str, String> {
+    let target_body = json!({
+        "hostname": target.hostname,
+        "port": target.port,
+        "useSsl": target.use_ssl,
+        "baseUrl": target.url_base,
+        "urlBase": target.url_base,
+        "apiKey": target.api_key,
+    });
+    if svc == "tautulli" {
+        let existing = client
+            .get_tautulli()
+            .await
+            .map_err(|e| e.message.chars().take(200).collect::<String>())?;
+        let present = existing
+            .get("hostname")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| !s.is_empty())
+            || existing
+                .get("apiKey")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.is_empty());
+        if !present {
+            return Ok("not_enrolled");
+        }
+        if !entry_same_endpoint(&existing, target) {
+            return Err(
+                "Tautulli in Seerr points somewhere else. Fix it there, then roll again."
+                    .to_string(),
+            );
+        }
+        if entry_matches(&existing, target) {
+            return Ok("unchanged");
+        }
+        client
+            .update_tautulli(&target_body)
+            .await
+            .map_err(|e| e.message.chars().take(200).collect::<String>())?;
+        return Ok("updated");
+    }
+    let listed = if svc == "radarr" {
+        client.list_radarr().await
+    } else {
+        client.list_sonarr().await
+    }
+    .map_err(|e| e.message.chars().take(200).collect::<String>())?;
+    let entries = listed.as_array().cloned().unwrap_or_default();
+    let Some(found) = entries.iter().find(|e| entry_same_endpoint(e, target)) else {
+        return Ok("not_enrolled");
+    };
+    if entry_matches(found, target) {
+        return Ok("unchanged");
+    }
+    let mut repaired = found.clone();
+    if let Some(obj) = repaired.as_object_mut() {
+        obj.insert("hostname".into(), json!(target.hostname));
+        obj.insert("port".into(), json!(target.port));
+        obj.insert("useSsl".into(), json!(target.use_ssl));
+        obj.insert("baseUrl".into(), json!(target.url_base));
+        obj.insert("urlBase".into(), json!(target.url_base));
+        obj.insert("apiKey".into(), json!(target.api_key));
+    }
+    let eid = as_strict_i64(found.get("id")).unwrap_or(0);
+    let payload = seerr_put_body(&repaired);
+    let upd = if svc == "radarr" {
+        client.update_radarr(eid, &payload).await
+    } else {
+        client.update_sonarr(eid, &payload).await
+    };
+    upd.map_err(|e| e.message.chars().take(200).collect::<String>())?;
+    Ok("updated")
+}
+
+async fn ep_seerr_roll_key(
+    State(state): State<Arc<GatewayState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    method: Method,
+    body: Bytes,
+) -> Response {
+    let active = state.current();
+    let rt = &active.runtime;
+    let (principal, _) = match require_auth(rt, &headers, &method).await {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    if principal.starts_with("apikey") {
+        return json_err(StatusCode::FORBIDDEN, "API keys cannot roll caller keys");
+    }
+    if body.len() > 128 {
+        return json_err(StatusCode::BAD_REQUEST, "invalid json");
+    }
+    let Ok(val) = parse_json_strict(&body) else {
+        return json_err(StatusCode::BAD_REQUEST, "invalid json");
+    };
+    let service = val.get("service").and_then(|v| v.as_str()).unwrap_or("");
+    if !matches!(service, "radarr" | "sonarr" | "tautulli") {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "service must be radarr, sonarr, or tautulli",
+        );
+    }
+    if !service_configured(rt, service) {
+        return json_err(
+            StatusCode::CONFLICT,
+            "Set that service URL and API key before rolling its caller key",
+        );
+    }
+    let (url, key, configured) = seerr_cfg(rt);
+    if !configured {
+        return json_err(
+            StatusCode::CONFLICT,
+            "Seerr instance not configured — add its URL and API key first",
+        );
+    }
+    let new_key = random_caller_key(rt);
+    let prev = rt.settings_store.snapshot();
+    if let Err(e) = rt.settings_store.update(&json!({
+        "services": { service: { "caller_key": new_key } }
+    })) {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            &e.chars().take(300).collect::<String>(),
+        );
+    }
+    let next = match state.hot_reload() {
+        Ok(next) => next,
+        Err(e) => {
+            let _ = rt.settings_store.restore(prev);
+            return json_err(
+                StatusCode::BAD_REQUEST,
+                &format!(
+                    "New caller key was rejected: {}",
+                    e.chars().take(250).collect::<String>()
+                ),
+            );
+        }
+    };
+    let nrt = &next.runtime;
+    let target = match seerr_target(nrt, &headers, &uri, service) {
+        Ok(t) => t,
+        Err(msg) => {
+            let _ = nrt.settings_store.restore(prev);
+            let _ = state.hot_reload();
+            return json_err(StatusCode::CONFLICT, &msg);
+        }
+    };
+    let client = SeerrAdminClient::new(&url, &key, 10.0);
+    match push_rolled_key(&client, service, &target).await {
+        Ok(seerr_action) => {
+            if let Some(ref audit) = nrt.audit {
+                audit.record(
+                    "admin-settings",
+                    "/admin/api/seerr/roll-key",
+                    "POST",
+                    &principal,
+                    "",
+                    &format!("rolled {service} caller key ({seerr_action})"),
+                    200,
+                    AuditMeta::default(),
+                );
+            }
+            Json(json!({
+                "ok": true,
+                "service": service,
+                "fp": fingerprint(&target.api_key),
+                "seerr": seerr_action,
+            }))
+            .into_response()
+        }
+        Err(msg) => {
+            let _ = nrt.settings_store.restore(prev);
+            let _ = state.hot_reload();
+            json_err(
+                StatusCode::BAD_GATEWAY,
+                &format!("Seerr was not updated, so the old key was kept. {msg}"),
+            )
+        }
+    }
 }
 
 async fn ep_seerr_auto_configure(
@@ -5034,6 +5289,7 @@ fn admin_routes(router: Router<Arc<GatewayState>>) -> Router<Arc<GatewayState>> 
             "/admin/api/seerr/auto-configure",
             post(ep_seerr_auto_configure),
         )
+        .route("/admin/api/seerr/roll-key", post(ep_seerr_roll_key))
         .route("/admin/api/search/{kind}", get(ep_search))
         .route("/admin/api/system/restart", post(ep_system_restart))
         // Admin UI SPA

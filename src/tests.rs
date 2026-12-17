@@ -18,7 +18,7 @@ use tower::ServiceExt;
 use crate::actions::{classify_request, is_allowed_in, should_notify_denied_in};
 use crate::admin::{
     BlockedCall, build_admin_router, build_data_router, build_router, classify_blocked_call,
-    extract_arr_target, route_template,
+    extract_arr_target, forwarded_client, route_template,
 };
 use crate::api_keys::ApiKeyStore;
 use crate::audit::{AuditLog, AuditMeta, AuditQuery, humanize_reason};
@@ -30,10 +30,11 @@ use crate::mcp::{McpClient, admin_key_from_sources, handle_rpc, tools_list};
 use crate::metadata::movie_lookup_to_metadata;
 use crate::policy::load_policy;
 use crate::rules::{RulesStore, evaluate, radarr_context, sonarr_context, validate_rule};
-use crate::runtime::{GatewayState, load_gateway_runtime};
+use crate::runtime::{GatewayState, index_caller_keys, load_gateway_runtime};
 use crate::settings_store::SettingsStore;
 use crate::util::{
-    is_local_http_host, is_valid_canonical_posix_root, parse_json_strict, validate_service_url,
+    fingerprint, is_local_http_host, is_valid_canonical_posix_root, parse_json_strict,
+    validate_service_url,
 };
 
 fn repo_policy_path() -> PathBuf {
@@ -514,6 +515,46 @@ fn test_audit_and_journal_and_api_keys() {
     assert!(keys.find_by_hash(&rec.key_hash).is_some());
     assert!(keys.revoke(&rec.id).unwrap());
     assert!(keys.find_by_hash(&rec.key_hash).is_none());
+}
+
+#[test]
+fn test_forwarded_client_takes_the_first_address() {
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        "x-forwarded-for",
+        "203.0.113.10, 172.18.0.5".parse().unwrap(),
+    );
+    assert_eq!(forwarded_client(&headers).as_deref(), Some("203.0.113.10"));
+    headers.insert("x-forwarded-for", "not a host".parse().unwrap());
+    assert!(forwarded_client(&headers).is_none());
+}
+
+#[test]
+fn test_shared_caller_key_is_not_labeled_as_tautulli() {
+    let shared = "s".repeat(32);
+    let radarr_only = "r".repeat(32);
+    let map = index_caller_keys(
+        &[
+            ("radarr", shared.as_str()),
+            ("sonarr", shared.as_str()),
+            ("tautulli", shared.as_str()),
+        ],
+        &shared,
+    );
+    assert!(map.is_empty());
+    let map = index_caller_keys(
+        &[
+            ("radarr", radarr_only.as_str()),
+            ("sonarr", shared.as_str()),
+            ("tautulli", shared.as_str()),
+        ],
+        &shared,
+    );
+    assert_eq!(
+        map.get(&fingerprint(&radarr_only)).map(String::as_str),
+        Some("radarr")
+    );
+    assert!(!map.contains_key(&fingerprint(&shared)));
 }
 
 #[test]

@@ -97,6 +97,8 @@ export const api = {
       method: "POST",
       body: JSON.stringify(services && services.length ? { services } : {}),
     }),
+  seerrRollKey: (service: string) =>
+    request<any>("/admin/api/seerr/roll-key", { method: "POST", body: JSON.stringify({ service }) }),
   apiKeys: () => request<any>("/admin/api/api-keys"),
   createApiKey: (body: unknown) => request<any>("/admin/api/api-keys", { method: "POST", body: JSON.stringify(body) }),
   revokeApiKey: (id: string) => request<any>(`/admin/api/api-keys/${id}`, { method: "DELETE" }),
