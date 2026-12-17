@@ -37,7 +37,7 @@ use crate::runtime::{ActiveGateway, GatewayRuntime, GatewayState};
 use crate::seerr_admin::{SeerrAdminClient, match_seerr_request};
 use crate::util::{
     as_pos_i64, as_strict_i64, build_service_http_client, ct_eq_str, fingerprint, now_secs,
-    sha256_hex, validate_app_url, validate_service_url,
+    parse_json_strict, sha256_hex, validate_app_url, validate_service_url,
 };
 use crate::version::{VERSION, get_revision};
 
@@ -4466,7 +4466,12 @@ async fn ep_seerr_roll_key(
     if principal.starts_with("apikey") {
         return json_err(StatusCode::FORBIDDEN, "API keys cannot roll caller keys");
     }
-    let val = serde_json::from_slice::<Value>(&body).unwrap_or_else(|_| json!({}));
+    if body.len() > 128 {
+        return json_err(StatusCode::BAD_REQUEST, "invalid json");
+    }
+    let Ok(val) = parse_json_strict(&body) else {
+        return json_err(StatusCode::BAD_REQUEST, "invalid json");
+    };
     let service = val.get("service").and_then(|v| v.as_str()).unwrap_or("");
     if !matches!(service, "radarr" | "sonarr" | "tautulli") {
         return json_err(
