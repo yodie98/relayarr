@@ -14,7 +14,7 @@ export function ActivityPage({ onTestTitle, onOpenService }: {
         </CardDescription>
       </CardHeader>
       <CardContent>
-        <AuditTable presetKind="success,denied,auth-failed" kindOptions={REQUEST_KINDS} presetCaller="radarr,sonarr,unknown" showCallerFilter={false} activity onTestTitle={onTestTitle} onOpenService={onOpenService} />
+        <AuditTable presetKind="success,denied,auth-failed" kindOptions={REQUEST_KINDS} presetCaller="radarr,sonarr,tautulli,unknown" showCallerFilter={false} activity onTestTitle={onTestTitle} onOpenService={onOpenService} />
       </CardContent>
     </Card>
   );

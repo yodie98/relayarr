@@ -35,8 +35,8 @@ use crate::rules::{evaluate, radarr_context, sonarr_context, validate_rule, vali
 use crate::runtime::{ActiveGateway, GatewayRuntime, GatewayState};
 use crate::seerr_admin::{match_seerr_request, SeerrAdminClient};
 use crate::util::{
-    as_pos_i64, as_strict_i64, build_service_http_client, fingerprint, now_secs, sha256_hex,
-    validate_app_url, validate_service_url,
+    as_pos_i64, as_strict_i64, build_service_http_client, ct_eq_str, fingerprint, now_secs,
+    sha256_hex, validate_app_url, validate_service_url,
 };
 use crate::version::{get_revision, VERSION};
 
@@ -129,6 +129,135 @@ pub fn route_template(path: &str) -> String {
     format!("/{}", mapped.join("/"))
 }
 
+/// Facts known when a 401 or 403 is recorded. `matched` is the caller the
+/// presented key belongs to (`unknown` when it matches none). `key_src` is
+/// `none`, `header`, `query`, or `both`.
+#[derive(Debug, Clone)]
+pub(crate) struct BlockedCall {
+    pub status: u16,
+    pub method: String,
+    pub path: String,
+    pub key_src: String,
+    pub matched: String,
+}
+
+fn mount_service(path: &str) -> Option<&'static str> {
+    match path.trim_matches('/').split('/').next().unwrap_or("") {
+        "radarr" => Some("radarr"),
+        "sonarr" => Some("sonarr"),
+        "tautulli" => Some("tautulli"),
+        _ => None,
+    }
+}
+
+fn service_name(id: &str) -> &str {
+    match id {
+        "radarr" => "Radarr",
+        "sonarr" => "Sonarr",
+        "tautulli" => "Tautulli",
+        "shared" => "shared Seerr",
+        other => other,
+    }
+}
+
+fn clip_chars(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+
+/// Caller label, reason text, and a secret-free context object for a blocked call.
+/// The caller is the mount that was hit (`/tautulli/...`), not "unknown", when the
+/// prefix is present. The context keeps the original path and how the key arrived.
+pub(crate) fn classify_blocked_call(call: &BlockedCall) -> (String, String, Map<String, Value>) {
+    let mount = mount_service(&call.path);
+    let caller = if let Some(service) = mount {
+        service.to_string()
+    } else if matches!(call.matched.as_str(), "radarr" | "sonarr" | "tautulli") {
+        call.matched.clone()
+    } else {
+        "unknown".to_string()
+    };
+
+    let key = if call.key_src == "none" {
+        "missing"
+    } else if call.matched == "unknown" {
+        "unrecognized"
+    } else {
+        call.matched.as_str()
+    };
+
+    let mut ctx = Map::new();
+    let path = clip_chars(call.path.trim(), 180);
+    if !path.is_empty() {
+        ctx.insert("path".to_string(), json!(path));
+    }
+    if let Some(service) = mount {
+        ctx.insert("service".to_string(), json!(service));
+    }
+    ctx.insert("key".to_string(), json!(key));
+    ctx.insert("key_src".to_string(), json!(call.key_src));
+
+    if call.status != 401 {
+        let (_, target_kind, target_id) = extract_arr_target(&call.path, "");
+        let reason = if let (Some(tk), Some(tid)) = (target_kind, target_id) {
+            format!("{} blocked on {tk} #{tid} (status {})", call.method, call.status)
+        } else if call.method == "DELETE" {
+            format!("{} blocked (status {})", call.method, call.status)
+        } else {
+            format!("status {}", call.status)
+        };
+        return (caller, reason, ctx);
+    }
+
+    let where_at = format!("{} {}", call.method, path);
+    let reason = if call.key_src == "none" {
+        format!("Rejected — no API key was sent on {where_at} ({})", call.status)
+    } else if call.key_src == "both" {
+        format!(
+            "Rejected — API key was sent more than once on {where_at} ({})",
+            call.status
+        )
+    } else if let Some(service) = mount {
+        if matches!(call.matched.as_str(), "radarr" | "sonarr" | "tautulli")
+            && call.matched != service
+        {
+            format!(
+                "Rejected — {} caller key was sent to {} on {where_at} ({})",
+                service_name(&call.matched),
+                service_name(service),
+                call.status
+            )
+        } else if call.matched == "unknown" {
+            format!(
+                "Rejected — API key does not match a configured caller on {where_at} ({})",
+                call.status
+            )
+        } else if call.matched == "shared" {
+            format!(
+                "Rejected — shared Seerr key was not accepted on {where_at} ({})",
+                call.status
+            )
+        } else {
+            format!(
+                "Rejected — {} caller key was not accepted on {where_at} ({})",
+                service_name(&call.matched),
+                call.status
+            )
+        }
+    } else if call.matched == "unknown" {
+        format!(
+            "Rejected — API key does not match a configured caller on {where_at} ({})",
+            call.status
+        )
+    } else {
+        format!(
+            "Rejected — {} key was not accepted on {where_at} ({})",
+            service_name(&call.matched),
+            call.status
+        )
+    };
+    (caller, clip_chars(&reason, 200), ctx)
+}
+
 pub fn extract_arr_target(path: &str, reason: &str) -> (Option<&'static str>, Option<&'static str>, Option<i64>) {
     for text in [path, reason] {
         if let Some(c) = re_movie_path().captures(text).or_else(|| re_movie_hash().captures(text)) {
@@ -197,6 +326,129 @@ fn presented_key_record(headers: &HeaderMap, cfg: &AdminConfig) -> Option<ApiKey
 
 // ---------------- AuditMiddleware ----------------
 
+fn header_count(headers: &HeaderMap, name: &str) -> usize {
+    headers
+        .get_all(name)
+        .iter()
+        .filter(|v| v.to_str().ok().is_some_and(|s| !s.trim().is_empty()))
+        .count()
+}
+
+fn query_key_count(query: &str, name: &str) -> usize {
+    url::form_urlencoded::parse(query.as_bytes())
+        .filter(|(k, v)| k == name && !v.trim().is_empty())
+        .count()
+}
+
+/// Which credential slot was used, and one presented value for fingerprinting.
+/// The value is never written to the audit log; only its fingerprint is.
+fn presented_key_info(headers: &HeaderMap, query: &str) -> (String, String) {
+    let header_n = header_count(headers, "x-api-key") + header_count(headers, "x-relayarr-admin-key");
+    let query_n = query_key_count(query, "apikey");
+    let header_key = headers
+        .get("x-api-key")
+        .or_else(|| headers.get("x-relayarr-admin-key"))
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let query_key = url::form_urlencoded::parse(query.as_bytes())
+        .find(|(k, v)| k == "apikey" && !v.trim().is_empty())
+        .map(|(_, v)| v.into_owned());
+    let src = match (header_n > 0, query_n > 0, header_n + query_n > 1) {
+        (_, _, true) => "both",
+        (true, false, false) => "header",
+        (false, true, false) => "query",
+        _ => "none",
+    };
+    let presented = header_key.or(query_key).unwrap_or_default();
+    (src.to_string(), presented)
+}
+
+fn plain_header(headers: &HeaderMap, name: &str, max: usize) -> Option<String> {
+    let raw = headers.get(name)?.to_str().ok()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let clean: String = raw.chars().filter(|c| !c.is_control()).take(max).collect();
+    if clean.is_empty() { None } else { Some(clean) }
+}
+
+fn request_host(headers: &HeaderMap) -> Option<String> {
+    let host = plain_header(headers, "host", 120)?;
+    if host.contains([' ', '@', '/', '\\']) {
+        return None;
+    }
+    Some(host)
+}
+
+fn safe_cmd(query: &str) -> Option<String> {
+    let cmd = url::form_urlencoded::parse(query.as_bytes())
+        .find(|(k, _)| k == "cmd")
+        .map(|(_, v)| v.into_owned())?;
+    if (1..=40).contains(&cmd.len())
+        && cmd.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        Some(cmd)
+    } else {
+        None
+    }
+}
+
+fn matched_caller(rt: &GatewayRuntime, presented: &str) -> String {
+    if presented.is_empty() {
+        return "unknown".to_string();
+    }
+    let fp = fingerprint(presented);
+    if let Some(label) = rt.caller_fps.get(&fp) {
+        return label.clone();
+    }
+    let shared = [
+        rt.radarr.as_ref().map(|c| c.shared_caller_key.as_str()),
+        rt.sonarr.as_ref().map(|c| c.shared_caller_key.as_str()),
+        rt.tautulli.as_ref().map(|c| c.shared_caller_key.as_str()),
+    ];
+    for key in shared.into_iter().flatten() {
+        if !key.is_empty() && ct_eq_str(presented, key) {
+            return "shared".to_string();
+        }
+    }
+    "unknown".to_string()
+}
+
+fn audit_context_json(
+    mut ctx: Map<String, Value>,
+    client: Option<String>,
+    host: Option<String>,
+    ua: Option<String>,
+    cmd: Option<String>,
+) -> Option<String> {
+    if let Some(client) = client.filter(|s| !s.is_empty() && s != "unknown") {
+        ctx.insert("client".to_string(), json!(clip_chars(&client, 64)));
+    }
+    if let Some(host) = host {
+        ctx.insert("host".to_string(), json!(clip_chars(&host, 80)));
+    }
+    if let Some(ua) = ua {
+        ctx.insert("ua".to_string(), json!(clip_chars(&ua, 80)));
+    }
+    if let Some(cmd) = cmd {
+        ctx.insert("cmd".to_string(), json!(clip_chars(&cmd, 40)));
+    }
+    if let Some(path) = ctx.get("path").and_then(|v| v.as_str()) {
+        let short = clip_chars(path, 100);
+        ctx.insert("path".to_string(), json!(short));
+    }
+    if ctx.is_empty() {
+        return None;
+    }
+    let text = Value::Object(ctx).to_string();
+    if text.chars().count() > 500 {
+        return None;
+    }
+    Some(text)
+}
+
 async fn audit_middleware(
     State(state): State<Arc<GatewayState>>,
     req: Request,
@@ -205,18 +457,15 @@ async fn audit_middleware(
     let method = req.method().as_str().to_string();
     let path = req.uri().path().to_string();
     let query = req.uri().query().unwrap_or("").to_string();
-    let presented = req
-        .headers()
-        .get("x-api-key")
-        .or_else(|| req.headers().get("x-relayarr-admin-key"))
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            url::form_urlencoded::parse(query.as_bytes())
-                .find(|(k, _)| k == "apikey")
-                .map(|(_, v)| v.into_owned())
-                .unwrap_or_default()
-        });
+    let peer = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|c| c.0);
+    let headers = req.headers().clone();
+    let (key_src, presented) = presented_key_info(&headers, &query);
+    let host = request_host(&headers);
+    let ua = plain_header(&headers, "user-agent", 160);
+    let cmd = safe_cmd(&query);
 
     let resp = next.run(req).await;
     let status = resp.status().as_u16();
@@ -230,21 +479,26 @@ async fn audit_middleware(
         return resp;
     };
 
-    let fp = fingerprint(&presented);
-    let mut label = rt
-        .caller_fps
-        .get(&fp)
-        .cloned()
-        .unwrap_or_else(|| "unknown".to_string());
-    if label == "unknown" && status == 403 {
-        let first_seg = path.trim_matches('/').split('/').next().unwrap_or("");
-        if matches!(first_seg, "radarr" | "sonarr" | "tautulli") {
-            label = first_seg.to_string();
-        }
-    }
+    let matched = matched_caller(rt, &presented);
+    let (caller, reason, ctx) = classify_blocked_call(&BlockedCall {
+        status,
+        method: method.clone(),
+        path: path.clone(),
+        key_src,
+        matched,
+    });
+    let client = crate::auth::LoginRateLimiter::client_key(peer, &headers);
+    let meta = AuditMeta {
+        context: audit_context_json(ctx, Some(client), host, ua, cmd.clone()),
+        ..AuditMeta::default()
+    };
 
     if path.starts_with("/admin/api") {
-        let caller = if label != "unknown" { label } else { "admin".to_string() };
+        let caller = if caller != "unknown" {
+            caller
+        } else {
+            "admin".to_string()
+        };
         audit.record(
             "admin-denied",
             &route_template(&path),
@@ -253,45 +507,31 @@ async fn audit_middleware(
             &presented,
             &format!("status {status}"),
             status,
-            AuditMeta::default(),
+            meta,
         );
         return resp;
     }
 
     let kind = if status == 401 { "auth-failed" } else { "denied" };
-    let (_, target_kind, target_id) = extract_arr_target(&path, "");
-    let reason = if kind == "auth-failed" {
-        if let (Some(tk), Some(tid)) = (target_kind, target_id) {
-            format!("auth failed on {tk} #{tid} (status 401)")
-        } else {
-            format!("status {status}")
-        }
-    } else if let (Some(tk), Some(tid)) = (target_kind, target_id) {
-        format!("{method} blocked on {tk} #{tid} (status {status})")
-    } else if method == "DELETE" {
-        format!("{method} blocked (status {status})")
-    } else {
-        format!("status {status}")
-    };
-
     let tmpl = route_template(&path);
     audit.record(
         kind,
         &tmpl,
         &method,
-        &label,
+        &caller,
         &presented,
         &reason,
         status,
-        AuditMeta::default(),
+        meta,
     );
 
     let should_notify = if kind == "denied" {
-        let q_cmd = url::form_urlencoded::parse(query.as_bytes())
-            .find(|(k, _)| k == "cmd")
-            .map(|(_, v)| v.into_owned())
-            .unwrap_or_default();
-        should_notify_denied_in(&rt.settings_store.actions_snapshot(), &path, &method, &q_cmd)
+        should_notify_denied_in(
+            &rt.settings_store.actions_snapshot(),
+            &path,
+            &method,
+            cmd.as_deref().unwrap_or(""),
+        )
     } else {
         true
     };
@@ -299,10 +539,12 @@ async fn audit_middleware(
     if should_notify {
         if let Some(ref notifier) = rt.notifier {
             if notifier.event_enabled("blocked") {
+                let fp = fingerprint(&presented);
                 let subject = format!("Relayarr {kind}: {method} {tmpl} ({status})");
                 let body = format!(
-                    "Denied API call recorded.\nkind: {kind}\nroute: {tmpl}\nmethod: {method}\n\
-                     status: {status}\ncaller: {label}\nkey-fingerprint: {fp}\n"
+                    "Denied API call recorded.\nkind: {kind}\nroute: {tmpl}\npath: {path}\n\
+                     method: {method}\nstatus: {status}\ncaller: {caller}\nreason: {reason}\n\
+                     key-fingerprint: {fp}\n"
                 );
                 notifier.notify(kind, &subject, &body, false);
             }

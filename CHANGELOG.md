@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Blocked request detail.** A rejected call records the original path, the service mount, the client address, the host, the user agent, and whether the API key was missing, duplicated, unrecognized, or meant for a different service. The activity card shows that instead of repeating “bad or missing API key” with an unknown caller. The API key itself is not stored.
+
 ## v0.2.10
 
 - **Root-folder setup.** Warn when Radarr or Sonarr has no allowed root folder selected, and prevent saving an empty selection after folders load. Connection testing remains available when usable credentials are present. Healthy setup cards keep the green check without redundant “Connected” or “Default at …” text.

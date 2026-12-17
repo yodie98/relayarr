@@ -45,7 +45,108 @@ export function formatSeasons(seasons: number[]): string {
   return `Season${nums.length === 1 ? "" : "s"} ${parts.join(", ")}`;
 }
 
+const TAUTULLI_CMDS: Record<string, string> = {
+  get_tautulli_info: "Tautulli info",
+  get_item_watch_time_stats: "Item watch stats",
+  get_item_user_stats: "Item user stats",
+  get_user_watch_time_stats: "User watch stats",
+  get_history: "Watch history",
+};
+
+function eventContext(e: any): Record<string, string> {
+  const ctx = e?.context;
+  if (!ctx || typeof ctx !== "object") return {};
+  const out: Record<string, string> = {};
+  for (const key of ["path", "service", "client", "host", "ua", "key", "key_src", "cmd"]) {
+    if (typeof ctx[key] === "string" && ctx[key]) out[key] = ctx[key];
+  }
+  return out;
+}
+
+function requestLine(e: any, ctx: Record<string, string>): string {
+  return `${e.method || "GET"} ${ctx.path || e.route || ""}`.trim();
+}
+
+function authCopy(e: any): { title: string; detail: string } {
+  const ctx = eventContext(e);
+  const request = requestLine(e, ctx);
+  const fp = String(e.key_fp || "");
+  if (ctx.key === "missing" || (!ctx.key && !fp)) {
+    return {
+      title: "No API key was sent",
+      detail: ctx.path
+        ? `${request} had no X-Api-Key header and no apikey parameter.`
+        : `${request || "This request"} has no recorded service prefix, client address, or key source.`,
+    };
+  }
+  if (ctx.key_src === "both") {
+    return {
+      title: "API key was sent more than once",
+      detail: `${request || "The request"} included more than one API key. Relayarr accepts exactly one.`,
+    };
+  }
+  if (
+    ctx.key &&
+    ctx.service &&
+    ctx.key !== "unrecognized" &&
+    ctx.key !== "missing" &&
+    ctx.key !== "shared" &&
+    ctx.key !== ctx.service
+  ) {
+    const from = CALLER_LABELS[ctx.key] || ctx.key;
+    const to = CALLER_LABELS[ctx.service] || ctx.service;
+    return {
+      title: `${from} key was sent to ${to}`,
+      detail: fp ? `${request}. Fingerprint ${fp}.` : request,
+    };
+  }
+  if (ctx.key === "shared") {
+    return {
+      title: "Shared Seerr key was not accepted",
+      detail: request || e.reason || "The shared Seerr key was rejected.",
+    };
+  }
+  if (ctx.key === "unrecognized" || fp) {
+    return {
+      title: "API key doesn't match a caller",
+      detail: fp
+        ? `${request ? `${request}. ` : ""}Fingerprint ${fp} is not a Radarr, Sonarr, or Tautulli caller key.`
+        : (e.reason || request),
+    };
+  }
+  return {
+    title: "Rejected — invalid or missing API key",
+    detail: e.reason || request,
+  };
+}
+
+function keyDetail(e: any, ctx: Record<string, string>): string {
+  const fp = String(e.key_fp || "");
+  let base: string;
+  if (ctx.key === "missing" || (!ctx.key && !fp)) base = "Not sent";
+  else if (ctx.key === "unrecognized") base = fp ? `Unrecognized · ${fp}` : "Unrecognized";
+  else if (ctx.key === "shared") base = fp ? `Shared Seerr key · ${fp}` : "Shared Seerr key";
+  else if (ctx.key && CALLER_LABELS[ctx.key]) {
+    const name = CALLER_LABELS[ctx.key];
+    base = fp ? `Matches ${name} · ${fp}` : `Matches ${name}`;
+  } else base = fp || "Not sent";
+  return ctx.key_src === "both" ? `Sent more than once · ${base}` : base;
+}
+
 export function actionLabel(e: any): string {
+  const ctx = eventContext(e);
+  const full = ctx.path || String(e.route || "");
+  if (
+    (e.caller === "tautulli" || ctx.service === "tautulli" || /\/tautulli(?:\/|$)/.test(full)) &&
+    /\/api\/v2\/?$/.test(full)
+  ) {
+    if (ctx.cmd && TAUTULLI_CMDS[ctx.cmd]) return TAUTULLI_CMDS[ctx.cmd];
+    if (ctx.cmd) {
+      const words = ctx.cmd.replace(/_/g, " ");
+      return words.charAt(0).toUpperCase() + words.slice(1);
+    }
+    return "Tautulli API";
+  }
   const route = String(e.route || "")
     .replace(/^\/?(?:(?:radarr|sonarr|tautulli)\/)?(?:api\/v\d+\/)?/i, "")
     .replace(/\{[^}]+\}/g, "item")
@@ -102,6 +203,9 @@ export function AuditEventDialog({
 
   const ok = event.kind === "success" && event.status >= 200 && event.status < 300;
   const blocked = event.kind === "denied" || event.kind === "auth-failed" || event.kind === "admin-denied";
+  const authFailed = event.kind === "auth-failed" || (event.kind === "admin-denied" && Number(event.status) === 401);
+  const ctx = eventContext(event);
+  const headline = authFailed ? authCopy(event) : null;
   const action = actionLabel(event);
   const { tmdbId, tvdbId, previewId } = eventIds(event);
   const tmdbUrl = tmdbId
@@ -164,12 +268,14 @@ export function AuditEventDialog({
             <ShieldAlert className="mt-0.5 size-4 shrink-0 text-destructive" />
             <div className="space-y-0.5">
               <p className="font-medium text-destructive">
-                {event.kind === "auth-failed"
-                  ? "Rejected — invalid or missing API key"
+                {headline
+                  ? headline.title
                   : `Stopped by gateway policy (${event.method || "request"} blocked)`}
               </p>
               <p className="text-muted-foreground">
-                {event.reason || `HTTP ${event.status} returned before reaching ${serviceLabel}.`}
+                {headline
+                  ? headline.detail
+                  : (event.reason || `HTTP ${event.status} returned before reaching ${serviceLabel}.`)}
               </p>
             </div>
           </div>
@@ -181,8 +287,36 @@ export function AuditEventDialog({
 
           <dt className="text-muted-foreground">HTTP request</dt>
           <dd className="break-all font-mono">
-            {event.method || "—"} {event.route || "—"}
+            {event.method || "—"} {ctx.path || event.route || "—"}
           </dd>
+
+          {ctx.cmd && (
+            <>
+              <dt className="text-muted-foreground">Command</dt>
+              <dd className="font-mono">{ctx.cmd}</dd>
+            </>
+          )}
+
+          {ctx.client && (
+            <>
+              <dt className="text-muted-foreground">From</dt>
+              <dd className="font-mono">{ctx.client}</dd>
+            </>
+          )}
+
+          {ctx.host && (
+            <>
+              <dt className="text-muted-foreground">Host</dt>
+              <dd className="break-all font-mono">{ctx.host}</dd>
+            </>
+          )}
+
+          {ctx.ua && (
+            <>
+              <dt className="text-muted-foreground">User agent</dt>
+              <dd className="break-all">{ctx.ua}</dd>
+            </>
+          )}
 
           <dt className="text-muted-foreground">Time</dt>
           <dd>
@@ -245,15 +379,17 @@ export function AuditEventDialog({
             </>
           )}
 
-          {event.reason && (
+          {!headline && event.reason && (
             <>
               <dt className="text-muted-foreground">Reason</dt>
               <dd className="break-words">{event.reason}</dd>
             </>
           )}
 
-          <dt className="text-muted-foreground">Caller key fp</dt>
-          <dd className="font-mono text-muted-foreground">{event.key_fp || "—"}</dd>
+          <dt className="text-muted-foreground">{blocked ? "API key" : "Caller key fp"}</dt>
+          <dd className="break-all font-mono text-muted-foreground">
+            {blocked ? keyDetail(event, ctx) : (event.key_fp || "—")}
+          </dd>
         </dl>
 
         <DialogFooter className="flex-wrap gap-2 sm:justify-between">
