@@ -17,7 +17,8 @@ use tower::ServiceExt;
 
 use crate::actions::{classify_request, is_allowed_in, should_notify_denied_in};
 use crate::admin::{
-    build_admin_router, build_data_router, build_router, extract_arr_target, route_template,
+    BlockedCall, build_admin_router, build_data_router, build_router, classify_blocked_call,
+    extract_arr_target, route_template,
 };
 use crate::api_keys::ApiKeyStore;
 use crate::audit::{AuditLog, AuditMeta, AuditQuery, humanize_reason};
@@ -462,6 +463,40 @@ fn test_audit_and_journal_and_api_keys() {
         ),
         "Blocked DELETE /api/v3/movie/{id} (movie #42) by gateway policy (403)"
     );
+    let specific = "Rejected — no API key was sent on GET /tautulli/api/v2 (401)";
+    assert_eq!(
+        humanize_reason("auth-failed", "/api/v2", "GET", "tautulli", specific, 401),
+        specific
+    );
+
+    audit.record(
+        "auth-failed",
+        "/api/v2",
+        "GET",
+        "tautulli",
+        "",
+        specific,
+        401,
+        AuditMeta {
+            context: Some(
+                r#"{"path":"/tautulli/api/v2","service":"tautulli","key":"missing","key_src":"none","client":"203.0.113.10"}"#
+                    .into(),
+            ),
+            ..Default::default()
+        },
+    );
+    let blocked = audit.query(&AuditQuery {
+        kind: Some("auth-failed".into()),
+        limit: 10,
+        q: Some("203.0.113.10".into()),
+        ..Default::default()
+    });
+    assert_eq!(blocked.len(), 1);
+    assert_eq!(blocked[0]["caller"], json!("tautulli"));
+    assert_eq!(blocked[0]["context"]["path"], json!("/tautulli/api/v2"));
+    assert_eq!(blocked[0]["context"]["client"], json!("203.0.113.10"));
+    assert_eq!(blocked[0]["context"]["key"], json!("missing"));
+    assert_eq!(blocked[0]["key_fp"], json!(""));
 
     let journal = Journal::open(dir.path().join("radarr.db")).unwrap();
     assert!(journal.begin("k1", "tmdb:550").unwrap().is_none());
@@ -479,6 +514,64 @@ fn test_audit_and_journal_and_api_keys() {
     assert!(keys.find_by_hash(&rec.key_hash).is_some());
     assert!(keys.revoke(&rec.id).unwrap());
     assert!(keys.find_by_hash(&rec.key_hash).is_none());
+}
+
+#[test]
+fn test_classify_blocked_call_keeps_mount_and_key_state() {
+    let (caller, reason, ctx) = classify_blocked_call(&BlockedCall {
+        status: 401,
+        method: "GET".into(),
+        path: "/tautulli/api/v2".into(),
+        key_src: "none".into(),
+        matched: "unknown".into(),
+    });
+    assert_eq!(caller, "tautulli");
+    assert_eq!(
+        reason,
+        "Rejected — no API key was sent on GET /tautulli/api/v2 (401)"
+    );
+    assert_eq!(ctx["path"], json!("/tautulli/api/v2"));
+    assert_eq!(ctx["service"], json!("tautulli"));
+    assert_eq!(ctx["key"], json!("missing"));
+    assert_eq!(ctx["key_src"], json!("none"));
+
+    let (caller, reason, ctx) = classify_blocked_call(&BlockedCall {
+        status: 401,
+        method: "GET".into(),
+        path: "/tautulli/api/v2".into(),
+        key_src: "header".into(),
+        matched: "radarr".into(),
+    });
+    assert_eq!(caller, "tautulli");
+    assert_eq!(
+        reason,
+        "Rejected — Radarr caller key was sent to Tautulli on GET /tautulli/api/v2 (401)"
+    );
+    assert_eq!(ctx["key"], json!("radarr"));
+
+    let (caller, reason, ctx) = classify_blocked_call(&BlockedCall {
+        status: 401,
+        method: "GET".into(),
+        path: "/api/v2".into(),
+        key_src: "query".into(),
+        matched: "unknown".into(),
+    });
+    assert_eq!(caller, "unknown");
+    assert!(reason.contains("does not match a configured caller"));
+    assert_eq!(ctx["key"], json!("unrecognized"));
+    assert!(ctx.get("service").is_none());
+
+    let (caller, reason, ctx) = classify_blocked_call(&BlockedCall {
+        status: 403,
+        method: "DELETE".into(),
+        path: "/radarr/api/v3/movie/42".into(),
+        key_src: "header".into(),
+        matched: "radarr".into(),
+    });
+    assert_eq!(caller, "radarr");
+    assert_eq!(reason, "DELETE blocked on movie #42 (status 403)");
+    assert_eq!(ctx["service"], json!("radarr"));
+    assert_eq!(ctx["key"], json!("radarr"));
 }
 
 #[tokio::test]

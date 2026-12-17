@@ -177,6 +177,8 @@ pub struct AuditMeta {
     pub profile_submitted: Option<String>,
     pub profile_applied: Option<String>,
     pub upgraded: Option<bool>,
+    /// Secret-free JSON: path, service, client, host, user agent, key, key source, cmd.
+    pub context: Option<String>,
 }
 
 /// Upper bound for `OFFSET` so a `usize` that does not fit in `i64` cannot wrap negative.
@@ -246,6 +248,7 @@ impl AuditLog {
             ("profile_submitted", "TEXT"),
             ("profile_applied", "TEXT"),
             ("upgraded", "INTEGER"),
+            ("context", "TEXT"),
         ] {
             if !existing_cols.contains(col) {
                 db.execute(&format!("ALTER TABLE audit ADD COLUMN {col} {typ}"), [])
@@ -341,8 +344,8 @@ impl AuditLog {
         let trunc = |s: &str, lim: usize| -> String { s.chars().take(lim).collect() };
         let _ = db.execute(
             "INSERT INTO audit(ts,kind,route,method,caller,key_fp,reason,status,title,tmdb_id,tvdb_id,seasons,\
-             rule_id,rule_name,profile_submitted,profile_applied,upgraded) \
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+             rule_id,rule_name,profile_submitted,profile_applied,upgraded,context) \
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
             rusqlite::params![
                 now_secs(),
                 trunc(effective_kind, 32),
@@ -361,6 +364,7 @@ impl AuditLog {
                 clean_str(meta.profile_submitted, 120),
                 clean_str(meta.profile_applied, 120),
                 upgraded_int,
+                clean_str(meta.context, 500),
             ],
         );
         if effective_kind == "poll" {
@@ -425,11 +429,11 @@ impl AuditLog {
         if let Some(ref search) = q.q {
             if !search.is_empty() {
                 clauses.push(
-                    "(route LIKE ? OR reason LIKE ? OR caller LIKE ? OR title LIKE ? OR rule_name LIKE ? OR profile_applied LIKE ?)"
+                    "(route LIKE ? OR reason LIKE ? OR caller LIKE ? OR title LIKE ? OR rule_name LIKE ? OR profile_applied LIKE ? OR ifnull(context,'') LIKE ?)"
                         .to_string(),
                 );
                 let like = format!("%{search}%");
-                for _ in 0..6 {
+                for _ in 0..7 {
                     params.push(SqlValue::Text(like.clone()));
                 }
             }
@@ -456,7 +460,7 @@ impl AuditLog {
         };
         let sql = format!(
             "SELECT ts,kind,route,method,caller,key_fp,reason,status,title,tmdb_id,tvdb_id,seasons,\
-             rule_id,rule_name,profile_submitted,profile_applied,upgraded FROM audit{where_sql} \
+             rule_id,rule_name,profile_submitted,profile_applied,upgraded,context FROM audit{where_sql} \
              ORDER BY id DESC LIMIT ? OFFSET ?"
         );
         let Ok(mut stmt) = db.prepare(&sql) else {
@@ -474,6 +478,11 @@ impl AuditLog {
                 None => Value::Null,
                 Some(v) => Value::Bool(v != 0),
             };
+            let context_raw: Option<String> = r.get(17)?;
+            let context = context_raw
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                .filter(|v| v.is_object())
+                .unwrap_or(Value::Null);
             Ok(json!({
                 "ts": r.get::<_, f64>(0)?,
                 "kind": r.get::<_, String>(1)?,
@@ -492,6 +501,7 @@ impl AuditLog {
                 "profile_submitted": r.get::<_, Option<String>>(14)?,
                 "profile_applied": r.get::<_, Option<String>>(15)?,
                 "upgraded": upgraded,
+                "context": context,
             }))
         }) else {
             return Vec::new();
