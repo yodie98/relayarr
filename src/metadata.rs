@@ -6,10 +6,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::Client;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
-use crate::policy::{load_policy, Decision};
-use crate::rules::{evaluate, radarr_context, RulesStore};
+use crate::policy::{Decision, load_policy};
+use crate::rules::{RulesStore, evaluate, radarr_context};
 use crate::util::build_service_http_client;
 
 /// Build a hardened HTTP client (no env proxy, no redirects).
@@ -23,7 +23,12 @@ pub fn build_http_client(timeout_secs: f64) -> Client {
 }
 
 fn date_prefix(row: &Value) -> String {
-    for key in ["inCinemas", "digitalRelease", "physicalRelease", "releaseDate"] {
+    for key in [
+        "inCinemas",
+        "digitalRelease",
+        "physicalRelease",
+        "releaseDate",
+    ] {
         if let Some(s) = row.get(key).and_then(|v| v.as_str()) {
             let s = s.trim();
             if s.len() >= 10 && s.as_bytes()[4] == b'-' {
@@ -70,7 +75,11 @@ fn companies(row: &Value) -> Value {
     if let Some(arr) = row.get("production_companies").and_then(|v| v.as_array()) {
         return Value::Array(arr.clone());
     }
-    match row.get("studio").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+    match row
+        .get("studio")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    {
         Some(name) => json!([{ "name": name }]),
         None => json!([]),
     }
@@ -228,7 +237,10 @@ impl MetadataClassifier {
         let (hit, _trace) = evaluate(&ctx, &rules, "radarr");
         if let Some(rule) = hit {
             let rule_id = rule.get("id").and_then(|v| v.as_str()).map(str::to_string);
-            let rule_name = rule.get("name").and_then(|v| v.as_str()).map(str::to_string);
+            let rule_name = rule
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
             let label = rule_id
                 .as_deref()
                 .or(rule_name.as_deref())

@@ -7,7 +7,7 @@ use std::time::Duration;
 use lettre::message::Mailbox;
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::metadata::build_http_client;
 use crate::settings_store::SettingsStore;
@@ -104,7 +104,10 @@ impl Notifier {
     }
 
     async fn send_smtp(s: &SmtpSettings, subject: &str, body: &str) -> Result<(), String> {
-        let from_mb: Mailbox = s.from_addr.parse().map_err(|_| "InvalidFromAddress".to_string())?;
+        let from_mb: Mailbox = s
+            .from_addr
+            .parse()
+            .map_err(|_| "InvalidFromAddress".to_string())?;
         let mut builder = Message::builder().from(from_mb).subject(subject);
         for to in &s.to_addrs {
             let to_mb: Mailbox = to.parse().map_err(|_| "InvalidToAddress".to_string())?;
@@ -124,8 +127,8 @@ impl Notifier {
         .timeout(Some(Duration::from_secs(15)));
 
         if !s.username.is_empty() {
-            transport_builder =
-                transport_builder.credentials(Credentials::new(s.username.clone(), s.password.clone()));
+            transport_builder = transport_builder
+                .credentials(Credentials::new(s.username.clone(), s.password.clone()));
         }
         let mailer = transport_builder.build();
         mailer
@@ -136,7 +139,10 @@ impl Notifier {
     }
 
     async fn send_discord(url: &str, subject: &str, body: &str) -> Result<(), String> {
-        let content: String = format!("**{subject}**\n{body}").chars().take(1900).collect();
+        let content: String = format!("**{subject}**\n{body}")
+            .chars()
+            .take(1900)
+            .collect();
         let client = build_http_client(10.0);
         let r = client
             .post(url)
@@ -157,7 +163,11 @@ impl Notifier {
         subject: &str,
         body: &str,
     ) -> Result<(), String> {
-        let target = format!("{}/{}", url.trim_end_matches('/'), topic.trim_start_matches('/'));
+        let target = format!(
+            "{}/{}",
+            url.trim_end_matches('/'),
+            topic.trim_start_matches('/')
+        );
         let title: String = subject.chars().take(120).collect();
         let client = build_http_client(10.0);
         let mut req = client
@@ -213,17 +223,29 @@ impl Notifier {
                 let _ = Self::send_smtp(&me.settings, &subj_s, &body_s).await;
             }
             let cfg = me.notif_cfg();
-            if let Some(url) = cfg.get("discord_url").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+            if let Some(url) = cfg
+                .get("discord_url")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            {
                 let _ = Self::send_discord(url, &subj_s, &body_s).await;
             }
             if let (Some(url), Some(topic)) = (
-                cfg.get("ntfy_url").and_then(|v| v.as_str()).filter(|s| !s.is_empty()),
-                cfg.get("ntfy_topic").and_then(|v| v.as_str()).filter(|s| !s.is_empty()),
+                cfg.get("ntfy_url")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty()),
+                cfg.get("ntfy_topic")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty()),
             ) {
                 let tok = cfg.get("ntfy_token").and_then(|v| v.as_str()).unwrap_or("");
                 let _ = Self::send_ntfy(url, topic, tok, &subj_s, &body_s).await;
             }
-            if let Some(url) = cfg.get("webhook_url").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+            if let Some(url) = cfg
+                .get("webhook_url")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            {
                 let _ = Self::send_webhook(url, &kind_s, &subj_s, &body_s).await;
             }
         });
@@ -260,7 +282,11 @@ impl Notifier {
                 }
             }
             "discord" => {
-                let Some(url) = cfg.get("discord_url").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+                let Some(url) = cfg
+                    .get("discord_url")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                else {
                     return (false, "discord-not-configured".to_string());
                 };
                 match Self::send_discord(url, subject, &body).await {
@@ -270,8 +296,12 @@ impl Notifier {
             }
             "ntfy" => {
                 let (Some(url), Some(topic)) = (
-                    cfg.get("ntfy_url").and_then(|v| v.as_str()).filter(|s| !s.is_empty()),
-                    cfg.get("ntfy_topic").and_then(|v| v.as_str()).filter(|s| !s.is_empty()),
+                    cfg.get("ntfy_url")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty()),
+                    cfg.get("ntfy_topic")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty()),
                 ) else {
                     return (false, "ntfy-not-configured".to_string());
                 };
@@ -282,7 +312,11 @@ impl Notifier {
                 }
             }
             "webhook" => {
-                let Some(url) = cfg.get("webhook_url").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+                let Some(url) = cfg
+                    .get("webhook_url")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                else {
                     return (false, "webhook-not-configured".to_string());
                 };
                 match Self::send_webhook(url, "test", subject, &body).await {

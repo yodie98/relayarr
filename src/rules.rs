@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use chrono::{Datelike, NaiveDate, Utc};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::policy::PolicySnapshot;
 use crate::util::{
@@ -39,9 +39,8 @@ fn schema_field(service: &str, field: &str) -> Option<(FieldKind, &'static [&'st
             "year" | "votes" | "imdb_votes" | "trakt_votes" | "runtime" | "release_age_days" => {
                 Some((FieldKind::Int, NUM_OPS))
             }
-            "rating" | "imdb_rating" | "trakt_rating" | "metacritic" | "rotten_tomatoes" | "popularity" => {
-                Some((FieldKind::Float, NUM_OPS))
-            }
+            "rating" | "imdb_rating" | "trakt_rating" | "metacritic" | "rotten_tomatoes"
+            | "popularity" => Some((FieldKind::Float, NUM_OPS)),
             "original_language" => Some((FieldKind::Str, ID_OPS)),
             "genre" | "studio" | "director" | "cast" => Some((FieldKind::ListStr, LIST_OPS)),
             "studio_id" => Some((FieldKind::ListInt, LIST_OPS)),
@@ -92,7 +91,9 @@ pub fn validate_rule(
 
     let priority = match obj.get("priority") {
         None => 100,
-        Some(v) => as_strict_i64(Some(v)).ok_or_else(|| "priority must be an integer".to_string())?,
+        Some(v) => {
+            as_strict_i64(Some(v)).ok_or_else(|| "priority must be an integer".to_string())?
+        }
     };
 
     let conditions = obj
@@ -203,10 +204,7 @@ pub fn validate_rule(
         .and_then(|v| v.as_object())
         .ok_or_else(|| "action required".to_string())?;
 
-    let match_mode = obj
-        .get("match")
-        .and_then(|v| v.as_str())
-        .unwrap_or("all");
+    let match_mode = obj.get("match").and_then(|v| v.as_str()).unwrap_or("all");
     if match_mode != "all" && match_mode != "any" {
         return Err("match must be 'all' or 'any'".to_string());
     }
@@ -222,7 +220,10 @@ pub fn validate_rule(
 
     let mut clean_action = Map::new();
     if action_type == "keep_default" {
-        clean_action.insert("type".to_string(), Value::String("keep_default".to_string()));
+        clean_action.insert(
+            "type".to_string(),
+            Value::String("keep_default".to_string()),
+        );
     } else {
         let pid = as_pos_i64(action.get("profile_id"))
             .ok_or_else(|| "action needs positive profile_id and profile_name".to_string())?;
@@ -235,7 +236,9 @@ pub fn validate_rule(
             if !allowed.contains(&pid) {
                 let mut sorted: Vec<i64> = allowed.iter().copied().collect();
                 sorted.sort_unstable();
-                return Err(format!("profile_id {pid} not in allowed profiles {sorted:?}"));
+                return Err(format!(
+                    "profile_id {pid} not in allowed profiles {sorted:?}"
+                ));
             }
         }
         clean_action.insert("profile_id".to_string(), Value::Number(pid.into()));
@@ -300,7 +303,11 @@ pub fn validate_rules(
         if !seen_names.insert(name.clone()) {
             return Err(format!("duplicate rule name '{name}'"));
         }
-        if let Some(id) = rule.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        if let Some(id) = rule
+            .get("id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
             if !seen_ids.insert(id.to_string()) {
                 return Err(format!("duplicate rule id '{id}'"));
             }
@@ -409,7 +416,10 @@ pub fn evaluate(context: &Value, rules: &[Value], service: &str) -> (Option<Valu
 
     let mut trace = Vec::new();
     for rule in ordered {
-        let enabled = rule.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+        let enabled = rule
+            .get("enabled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
         if !enabled {
             trace.push(json!({
                 "rule": rule.get("name").cloned().unwrap_or(Value::Null),
@@ -499,7 +509,10 @@ pub fn radarr_context(metadata: &Value, policy: &PolicySnapshot) -> Value {
         .unwrap_or_default();
 
     let now_date = Utc::now().date_naive();
-    let release = metadata.get("release_date").and_then(|v| v.as_str()).unwrap_or("");
+    let release = metadata
+        .get("release_date")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     let mut year = as_strict_i64(metadata.get("year"));
     let mut release_age_days: Option<i64> = None;
     if release.len() >= 4 && release[..4].chars().all(|c| c.is_ascii_digit()) {
@@ -709,7 +722,9 @@ impl RulesStore {
                         }
                         Err(_) => {
                             cache.load_error = true;
-                            return Err("rules file missing and backup corrupt/unreadable".to_string());
+                            return Err(
+                                "rules file missing and backup corrupt/unreadable".to_string()
+                            );
                         }
                     }
                 }

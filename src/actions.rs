@@ -329,7 +329,11 @@ fn re_sonarr_tag_id() -> &'static Regex {
 
 /// Map an HTTP request path + method (+ optional command name) to `(service, action_id)`.
 /// Returns `(Some(service), None)` for non-Seerr endpoints (always blocked, always alert).
-pub fn classify_request(path: &str, method: &str, command_name: &str) -> (Option<&'static str>, Option<&'static str>) {
+pub fn classify_request(
+    path: &str,
+    method: &str,
+    command_name: &str,
+) -> (Option<&'static str>, Option<&'static str>) {
     let m = method.to_uppercase();
     let p = path.trim_matches('/');
     let mut parts = p.split('/');
@@ -414,13 +418,16 @@ pub fn classify_request(path: &str, method: &str, command_name: &str) -> (Option
             if m == "PUT" && route == "episode/monitor" {
                 return (Some("sonarr"), Some("monitor_episodes"));
             }
-            if (m == "POST" && route == "tag") || (m == "PUT" && re_sonarr_tag_id().is_match(route)) {
+            if (m == "POST" && route == "tag") || (m == "PUT" && re_sonarr_tag_id().is_match(route))
+            {
                 return (Some("sonarr"), Some("manage_tags"));
             }
             if m == "POST" && route == "command" {
                 return match command_name {
                     "RefreshMonitoredDownloads" => (Some("sonarr"), Some("refresh_downloads")),
-                    "MissingEpisodeSearch" | "EpisodeSearch" => (Some("sonarr"), Some("search_episodes")),
+                    "MissingEpisodeSearch" | "EpisodeSearch" => {
+                        (Some("sonarr"), Some("search_episodes"))
+                    }
                     _ => (Some("sonarr"), None),
                 };
             }
@@ -432,7 +439,9 @@ pub fn classify_request(path: &str, method: &str, command_name: &str) -> (Option
             }
             match command_name {
                 "get_tautulli_info" => (Some("tautulli"), Some("info")),
-                "get_item_watch_time_stats" | "get_item_user_stats" => (Some("tautulli"), Some("item_watch_stats")),
+                "get_item_watch_time_stats" | "get_item_user_stats" => {
+                    (Some("tautulli"), Some("item_watch_stats"))
+                }
                 "get_user_watch_time_stats" => (Some("tautulli"), Some("user_watch_stats")),
                 "get_history" => (Some("tautulli"), Some("watch_history")),
                 _ => (Some("tautulli"), None),
@@ -442,7 +451,12 @@ pub fn classify_request(path: &str, method: &str, command_name: &str) -> (Option
     }
 }
 
-pub fn should_notify_denied_in(actions_obj: &Value, path: &str, method: &str, command_name: &str) -> bool {
+pub fn should_notify_denied_in(
+    actions_obj: &Value,
+    path: &str,
+    method: &str,
+    command_name: &str,
+) -> bool {
     let (svc, aid) = classify_request(path, method, command_name);
     match (svc, aid) {
         (Some(s), Some(a)) => should_notify_in(actions_obj, s, a),
@@ -468,7 +482,9 @@ pub fn public_view_in(actions_obj: &Value, service: Option<&str>) -> Value {
                     obj.insert("notify".into(), Value::Bool(notify));
                     obj.insert(
                         "modified".into(),
-                        Value::Bool(enabled != spec.default_enabled || notify != spec.default_notify),
+                        Value::Bool(
+                            enabled != spec.default_enabled || notify != spec.default_notify,
+                        ),
                     );
                 }
                 rows.push(row);

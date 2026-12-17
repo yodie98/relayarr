@@ -68,9 +68,10 @@ pub fn load_policy(path: impl AsRef<Path>) -> Result<Arc<PolicySnapshot>, String
         }
     }
 
-    let text = fs::read_to_string(p).map_err(|_| "Invalid selective-4K policy snapshot".to_string())?;
-    let policy: Value =
-        serde_json::from_str(&text).map_err(|_| "Invalid selective-4K policy snapshot".to_string())?;
+    let text =
+        fs::read_to_string(p).map_err(|_| "Invalid selective-4K policy snapshot".to_string())?;
+    let policy: Value = serde_json::from_str(&text)
+        .map_err(|_| "Invalid selective-4K policy snapshot".to_string())?;
 
     let version = policy
         .get("version")
@@ -82,7 +83,10 @@ pub fn load_policy(path: impl AsRef<Path>) -> Result<Arc<PolicySnapshot>, String
     if let Some(mode) = policy.get("curated_source_policy").and_then(|v| v.as_str()) {
         require(mode == "rolling" || mode == "approved_snapshot")?;
         if mode == "approved_snapshot" {
-            if let Some(approval) = policy.get("source_snapshot_approval").and_then(|v| v.as_object()) {
+            if let Some(approval) = policy
+                .get("source_snapshot_approval")
+                .and_then(|v| v.as_object())
+            {
                 require(
                     approval
                         .get("approved_by")
@@ -219,7 +223,11 @@ mod tests {
     fn minimal_policy_snapshot_loads_without_unused_fields() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("policy.json");
-        fs::write(&path, r#"{"version":"custom-1","approved_4k_tmdb_ids":[603,155]}"#).unwrap();
+        fs::write(
+            &path,
+            r#"{"version":"custom-1","approved_4k_tmdb_ids":[603,155]}"#,
+        )
+        .unwrap();
         let snap = load_policy(&path).unwrap();
         assert_eq!(snap.version, "custom-1");
         assert!(snap.approved_4k_tmdb_ids.contains(&603));

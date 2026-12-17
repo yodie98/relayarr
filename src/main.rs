@@ -89,7 +89,10 @@ fn parse_listeners(env: &HashMap<String, String>) -> Result<ListenPlan, String> 
                     .map(|s| s.trim())
                     .filter(|s| !s.is_empty())
                     .unwrap_or(host);
-                Some(SocketAddr::new(parse_ip(admin_host, "RELAY_ADMIN_BIND")?, admin_port))
+                Some(SocketAddr::new(
+                    parse_ip(admin_host, "RELAY_ADMIN_BIND")?,
+                    admin_port,
+                ))
             }
         }
         None => None,
@@ -143,7 +146,11 @@ async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     if args.first().map(String::as_str) == Some("--version") {
-        println!("relayarr {} ({})", version::VERSION, version::get_revision());
+        println!(
+            "relayarr {} ({})",
+            version::VERSION,
+            version::get_revision()
+        );
         return ExitCode::SUCCESS;
     }
     if args.first().map(String::as_str) == Some("--hash-password") {
@@ -201,7 +208,9 @@ async fn main() -> ExitCode {
         [] => false,
         [flag] if flag == "--check" => true,
         _ => {
-            eprintln!("Usage: relayarr [--check | --healthcheck | --tcp-check <addr> | --version | mcp | dev [--reset]]");
+            eprintln!(
+                "Usage: relayarr [--check | --healthcheck | --tcp-check <addr> | --version | mcp | dev [--reset]]"
+            );
             return ExitCode::from(2);
         }
     };
@@ -250,9 +259,7 @@ async fn main() -> ExitCode {
         match tokio::net::TcpListener::bind(admin_addr).await {
             Ok(l) => Some(l),
             Err(e) => {
-                eprintln!(
-                    "Gateway startup refused; unable to bind admin plane {admin_addr}: {e}"
-                );
+                eprintln!("Gateway startup refused; unable to bind admin plane {admin_addr}: {e}");
                 return ExitCode::from(2);
             }
         }

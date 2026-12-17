@@ -4,13 +4,13 @@ use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use regex::Regex;
-use rusqlite::{params_from_iter, types::Value as SqlValue, Connection};
-use serde_json::{json, Map, Value};
+use rusqlite::{Connection, params_from_iter, types::Value as SqlValue};
+use serde_json::{Map, Value, json};
 
 use crate::util::{fingerprint, now_secs};
 
@@ -70,8 +70,14 @@ pub fn humanize_reason(
         if low.contains("refreshmonitoreddownloads") {
             return "Checking download queue — refreshing monitored downloads".to_string();
         }
-        let tvdb = re_tvdb().captures(text).and_then(|c| c.get(1)).map(|m| m.as_str());
-        let tmdb = re_tmdb().captures(text).and_then(|c| c.get(1)).map(|m| m.as_str());
+        let tvdb = re_tvdb()
+            .captures(text)
+            .and_then(|c| c.get(1))
+            .map(|m| m.as_str());
+        let tmdb = re_tmdb()
+            .captures(text)
+            .and_then(|c| c.get(1))
+            .map(|m| m.as_str());
         if caller == "sonarr" && route == "series" && method == "POST" {
             return match tvdb {
                 Some(id) => format!("Added new series to Sonarr (TVDB {id})"),
@@ -220,7 +226,9 @@ impl AuditLog {
         // Idempotent column migrations
         let mut existing_cols = std::collections::HashSet::new();
         {
-            let mut stmt = db.prepare("PRAGMA table_info(audit)").map_err(|e| e.to_string())?;
+            let mut stmt = db
+                .prepare("PRAGMA table_info(audit)")
+                .map_err(|e| e.to_string())?;
             let rows = stmt
                 .query_map([], |r| r.get::<_, String>(1))
                 .map_err(|e| e.to_string())?;
@@ -291,7 +299,9 @@ impl AuditLog {
         if effective_kind == "success" {
             if reason.to_lowercase().contains("refreshmonitoreddownloads") {
                 effective_kind = "poll";
-            } else if matches!(route, "command" | "episode/monitor" | "tag") || route.starts_with("tag/") {
+            } else if matches!(route, "command" | "episode/monitor" | "tag")
+                || route.starts_with("tag/")
+            {
                 effective_kind = "command";
             }
         }
@@ -367,12 +377,17 @@ impl AuditLog {
 
     pub fn query(&self, q: &AuditQuery) -> Vec<Value> {
         let limit = q.limit.clamp(1, 500) as i64;
-        let offset = i64::try_from(q.offset.min(MAX_AUDIT_OFFSET)).unwrap_or(MAX_AUDIT_OFFSET as i64);
+        let offset =
+            i64::try_from(q.offset.min(MAX_AUDIT_OFFSET)).unwrap_or(MAX_AUDIT_OFFSET as i64);
         let mut clauses: Vec<String> = Vec::new();
         let mut params: Vec<SqlValue> = Vec::new();
 
         if let Some(ref k) = q.kind {
-            let kinds: Vec<&str> = k.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+            let kinds: Vec<&str> = k
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
             if kinds.len() == 1 {
                 clauses.push("kind=?".to_string());
                 params.push(SqlValue::Text(kinds[0].to_string()));
@@ -391,7 +406,11 @@ impl AuditLog {
             }
         }
         if let Some(ref c) = q.caller {
-            let callers: Vec<&str> = c.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+            let callers: Vec<&str> = c
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
             if callers.len() == 1 {
                 clauses.push("caller=?".to_string());
                 params.push(SqlValue::Text(callers[0].to_string()));
@@ -486,7 +505,9 @@ impl AuditLog {
             return out;
         };
         if let Ok(mut stmt) = db.prepare("SELECT kind, count(*) FROM audit GROUP BY kind") {
-            if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) {
+            if let Ok(rows) =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+            {
                 for (k, c) in rows.flatten() {
                     out.insert(k, Value::Number(c.into()));
                 }
