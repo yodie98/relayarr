@@ -77,6 +77,110 @@ fn is_secure_request(headers: &HeaderMap, uri: &Uri) -> bool {
     request_scheme(headers, uri) == "https"
 }
 
+fn normalize_origin(raw: &str) -> Option<(String, String, u16)> {
+    let parsed = Url::parse(raw.trim()).ok()?;
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    if !matches!(scheme.as_str(), "http" | "https") {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let port = parsed.port_or_known_default()?;
+    Some((scheme, host, port))
+}
+
+fn expected_request_origin(headers: &HeaderMap, uri: &Uri) -> Option<(String, String, u16)> {
+    let scheme = request_scheme(headers, uri);
+    let hostport = if trust_proxy_headers() {
+        headers
+            .get("x-forwarded-host")
+            .or_else(|| headers.get(http::header::HOST))
+    } else {
+        headers.get(http::header::HOST)
+    }
+    .and_then(|v| v.to_str().ok())
+    .and_then(|s| s.split(',').next())
+    .map(str::trim)
+    .filter(|s| !s.is_empty())
+    .or_else(|| uri.authority().map(|a| a.as_str()))?;
+    normalize_origin(&format!("{scheme}://{hostport}"))
+}
+
+fn check_admin_csrf(
+    method: &Method,
+    path: &str,
+    headers: &HeaderMap,
+    uri: &Uri,
+) -> Result<(), &'static str> {
+    if !path.starts_with("/admin/api/")
+        || matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
+    {
+        return Ok(());
+    }
+    let has_sfs = if let Some(raw) = headers.get("sec-fetch-site") {
+        let val = raw.to_str().ok().map(str::trim).unwrap_or("");
+        if !val.eq_ignore_ascii_case("same-origin") && !val.eq_ignore_ascii_case("none") {
+            return Err("cross-origin request blocked");
+        }
+        true
+    } else {
+        false
+    };
+
+    let has_origin = if let Some(raw) = headers.get(http::header::ORIGIN) {
+        let origin_str = raw.to_str().ok().map(str::trim).unwrap_or("");
+        let Some(origin) = normalize_origin(origin_str) else {
+            return Err("cross-origin request blocked");
+        };
+        let Some(expected) = expected_request_origin(headers, uri) else {
+            return Err("cross-origin request blocked");
+        };
+        if origin != expected {
+            return Err("cross-origin request blocked");
+        }
+        true
+    } else {
+        false
+    };
+
+    let has_referer = if !has_origin {
+        if let Some(raw) = headers.get(http::header::REFERER) {
+            let ref_str = raw.to_str().ok().map(str::trim).unwrap_or("");
+            let Some(referer) = normalize_origin(ref_str) else {
+                return Err("cross-origin request blocked");
+            };
+            let Some(expected) = expected_request_origin(headers, uri) else {
+                return Err("cross-origin request blocked");
+            };
+            if referer != expected {
+                return Err("cross-origin request blocked");
+            }
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
+    let has_cookie = crate::auth::get_cookie(headers, COOKIE_NAME).is_some();
+    let has_token_header = headers.contains_key(http::header::AUTHORIZATION)
+        || headers.contains_key("x-relayarr-admin-key");
+    let has_host = headers.contains_key(http::header::HOST)
+        || (trust_proxy_headers() && headers.contains_key("x-forwarded-host"));
+
+    if has_cookie && !has_token_header && has_host && !has_sfs && !has_origin && !has_referer {
+        return Err("missing Origin header for cookie-authenticated request");
+    }
+    Ok(())
+}
+
+async fn csrf_origin_middleware(req: Request, next: Next) -> Response {
+    if let Err(msg) = check_admin_csrf(req.method(), req.uri().path(), req.headers(), req.uri()) {
+        return json_err(StatusCode::FORBIDDEN, msg);
+    }
+    next.run(req).await
+}
+
 fn set_session_cookie(token: &str, secure: bool) -> HeaderValue {
     let mut s =
         format!("{COOKIE_NAME}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={SESSION_TTL}");
@@ -5122,6 +5226,7 @@ async fn ep_not_found() -> Response {
 fn finish_router(router: Router<Arc<GatewayState>>, state: Arc<GatewayState>) -> Router {
     router
         .fallback(ep_not_found)
+        .layer(middleware::from_fn(csrf_origin_middleware))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),
             audit_middleware,
@@ -5399,5 +5504,94 @@ mod seerr_enrollment_tests {
         let (ok, detail) = describe_seerr_enrollment("radarr", &[], &target());
         assert!(!ok);
         assert_eq!(detail, "Not added in Seerr");
+    }
+
+    #[test]
+    fn admin_csrf_blocks_cross_origin_and_missing_origin_cookie_mutations() {
+        let uri: Uri = "/admin/api/settings".parse().unwrap();
+
+        // Safe GET is never blocked
+        let mut h = HeaderMap::new();
+        h.insert(http::header::HOST, "relayarr.local:8791".parse().unwrap());
+        h.insert(
+            http::header::ORIGIN,
+            "https://evil.example".parse().unwrap(),
+        );
+        h.insert("sec-fetch-site", "cross-site".parse().unwrap());
+        assert!(check_admin_csrf(&Method::GET, uri.path(), &h, &uri).is_ok());
+
+        // Same-origin POST with matching Origin and Sec-Fetch-Site succeeds
+        let mut h = HeaderMap::new();
+        h.insert(http::header::HOST, "relayarr.local:8791".parse().unwrap());
+        h.insert(
+            http::header::ORIGIN,
+            "http://relayarr.local:8791".parse().unwrap(),
+        );
+        h.insert("sec-fetch-site", "same-origin".parse().unwrap());
+        h.insert(
+            http::header::COOKIE,
+            "relayarr_admin_session=tok".parse().unwrap(),
+        );
+        assert!(check_admin_csrf(&Method::POST, uri.path(), &h, &uri).is_ok());
+
+        // Cross-origin Origin is rejected
+        let mut h = HeaderMap::new();
+        h.insert(http::header::HOST, "relayarr.local:8791".parse().unwrap());
+        h.insert(http::header::ORIGIN, "http://evil.example".parse().unwrap());
+        h.insert(
+            http::header::COOKIE,
+            "relayarr_admin_session=tok".parse().unwrap(),
+        );
+        assert!(check_admin_csrf(&Method::PUT, uri.path(), &h, &uri).is_err());
+
+        // Null Origin is rejected
+        let mut h = HeaderMap::new();
+        h.insert(http::header::HOST, "relayarr.local:8791".parse().unwrap());
+        h.insert(http::header::ORIGIN, "null".parse().unwrap());
+        assert!(check_admin_csrf(&Method::POST, uri.path(), &h, &uri).is_err());
+
+        // Same-site sibling subdomain (Sec-Fetch-Site: same-site) is rejected
+        let mut h = HeaderMap::new();
+        h.insert(http::header::HOST, "relayarr.example.com".parse().unwrap());
+        h.insert("sec-fetch-site", "same-site".parse().unwrap());
+        h.insert(
+            http::header::COOKIE,
+            "relayarr_admin_session=tok".parse().unwrap(),
+        );
+        assert!(check_admin_csrf(&Method::DELETE, uri.path(), &h, &uri).is_err());
+
+        // Cookie-only mutation over HTTP with Host but no Origin/Referer/Sec-Fetch-Site is rejected
+        let mut h = HeaderMap::new();
+        h.insert(http::header::HOST, "relayarr.local:8791".parse().unwrap());
+        h.insert(
+            http::header::COOKIE,
+            "relayarr_admin_session=tok".parse().unwrap(),
+        );
+        assert!(check_admin_csrf(&Method::POST, uri.path(), &h, &uri).is_err());
+
+        // API key mutation without browser headers is allowed
+        let mut h = HeaderMap::new();
+        h.insert(http::header::HOST, "relayarr.local:8791".parse().unwrap());
+        h.insert("x-relayarr-admin-key", "k".repeat(32).parse().unwrap());
+        assert!(check_admin_csrf(&Method::POST, uri.path(), &h, &uri).is_ok());
+
+        // Referer fallback matches same origin and rejects foreign origin
+        let mut h = HeaderMap::new();
+        h.insert(http::header::HOST, "relayarr.local:8791".parse().unwrap());
+        h.insert(
+            http::header::REFERER,
+            "http://relayarr.local:8791/admin/ui/".parse().unwrap(),
+        );
+        h.insert(
+            http::header::COOKIE,
+            "relayarr_admin_session=tok".parse().unwrap(),
+        );
+        assert!(check_admin_csrf(&Method::POST, uri.path(), &h, &uri).is_ok());
+
+        h.insert(
+            http::header::REFERER,
+            "http://evil.example/page".parse().unwrap(),
+        );
+        assert!(check_admin_csrf(&Method::POST, uri.path(), &h, &uri).is_err());
     }
 }
