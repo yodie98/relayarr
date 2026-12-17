@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -48,7 +48,7 @@ impl McpClient {
         let mut req = self
             .http
             .request(method.clone(), &url)
-            .header("X-Relayarr-Admin-Key", key);
+            .header(http::header::AUTHORIZATION, format!("Bearer {key}"));
         if let Some(p) = params {
             if !p.is_empty() {
                 req = req.query(p);
@@ -390,6 +390,88 @@ pub fn tools_list() -> Vec<Value> {
     ]
 }
 
+fn validate_path_segment<'a>(value: &'a str, label: &str) -> Result<&'a str, String> {
+    if value.is_empty()
+        || value.len() > 128
+        || value == "."
+        || value == ".."
+        || !value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(format!("invalid {label}"));
+    }
+    Ok(value)
+}
+
+fn normalize_origin(raw: &str) -> Option<(String, String, u16)> {
+    let parsed = url::Url::parse(raw.trim()).ok()?;
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    if !matches!(scheme.as_str(), "http" | "https") {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let port = parsed.port_or_known_default()?;
+    Some((scheme, host, port))
+}
+
+pub(crate) fn validate_mcp_origin(headers: &HeaderMap, uri: &Uri) -> Result<(), &'static str> {
+    if let Some(raw) = headers.get("sec-fetch-site") {
+        let val = raw.to_str().ok().map(str::trim).unwrap_or("");
+        if !val.eq_ignore_ascii_case("same-origin") && !val.eq_ignore_ascii_case("none") {
+            return Err("cross-origin MCP request blocked");
+        }
+    }
+    if let Some(raw) = headers.get(http::header::ORIGIN) {
+        let origin_str = raw.to_str().ok().map(str::trim).unwrap_or("");
+        let Some(origin) = normalize_origin(origin_str) else {
+            return Err("cross-origin MCP request blocked");
+        };
+        let trust_proxy = crate::auth::trust_proxy_headers();
+        let scheme = if trust_proxy {
+            headers
+                .get("x-forwarded-proto")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.split(',').next())
+                .map(str::trim)
+                .filter(|s| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https"))
+                .map(|s| s.to_ascii_lowercase())
+        } else {
+            None
+        }
+        .unwrap_or_else(|| {
+            if uri
+                .scheme_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case("https"))
+            {
+                "https".to_string()
+            } else {
+                "http".to_string()
+            }
+        });
+        let hostport = if trust_proxy {
+            headers
+                .get("x-forwarded-host")
+                .or_else(|| headers.get(http::header::HOST))
+        } else {
+            headers.get(http::header::HOST)
+        }
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| uri.authority().map(|a| a.as_str()));
+        let Some(expected) = hostport.and_then(|h| normalize_origin(&format!("{scheme}://{h}")))
+        else {
+            return Err("cross-origin MCP request blocked");
+        };
+        if origin != expected {
+            return Err("cross-origin MCP request blocked");
+        }
+    }
+    Ok(())
+}
+
 async fn call_tool(
     client: &McpClient,
     name: &str,
@@ -482,7 +564,7 @@ async fn call_tool(
                 .await
         }
         "relayarr_rule_update" => {
-            let rid = s("rule_id");
+            let rid = validate_path_segment(s("rule_id"), "rule_id")?;
             let rule = args
                 .get("rule")
                 .ok_or_else(|| "rule required".to_string())?;
@@ -497,7 +579,7 @@ async fn call_tool(
                 .await
         }
         "relayarr_rule_delete" => {
-            let rid = s("rule_id");
+            let rid = validate_path_segment(s("rule_id"), "rule_id")?;
             client
                 .request(
                     Method::DELETE,
@@ -509,14 +591,14 @@ async fn call_tool(
                 .await
         }
         "relayarr_rules_replace" => {
-            let svc = s("service");
+            let params = vec![("service".to_string(), s("service").to_string())];
             let rules = args.get("rules").cloned().unwrap_or_else(|| json!([]));
             client
                 .request(
                     Method::PUT,
-                    &format!("/admin/api/rules?service={svc}"),
+                    "/admin/api/rules",
                     Some(&json!({ "rules": rules })),
-                    None,
+                    Some(&params),
                     k,
                 )
                 .await
@@ -646,7 +728,7 @@ async fn call_tool(
                 .await
         }
         "relayarr_api_key_rotate" => {
-            let kid = s("key_id");
+            let kid = validate_path_segment(s("key_id"), "key_id")?;
             client
                 .request(
                     Method::POST,
@@ -658,7 +740,7 @@ async fn call_tool(
                 .await
         }
         "relayarr_api_key_revoke" => {
-            let kid = s("key_id");
+            let kid = validate_path_segment(s("key_id"), "key_id")?;
             client
                 .request(
                     Method::DELETE,
@@ -783,8 +865,12 @@ pub async fn handle_rpc(
 async fn http_mcp_post(
     State(client): State<Arc<McpClient>>,
     headers: HeaderMap,
+    uri: Uri,
     body: Bytes,
 ) -> Response {
+    if let Err(msg) = validate_mcp_origin(&headers, &uri) {
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": msg }))).into_response();
+    }
     let auth = headers
         .get(http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -887,5 +973,86 @@ pub async fn run_mcp() -> Result<(), String> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_segment_validation_rejects_traversal_and_delimiters() {
+        assert!(validate_path_segment("abc123_def-4.5", "rule_id").is_ok());
+        for bad in [
+            "",
+            ".",
+            "..",
+            "../settings",
+            "a/b",
+            "a?b=1",
+            "a#frag",
+            "a%2fb",
+            "a b",
+        ] {
+            assert!(validate_path_segment(bad, "rule_id").is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn mcp_origin_validation_blocks_cross_origin_and_allows_non_browser() {
+        let uri: Uri = "/mcp".parse().unwrap();
+        let host = "127.0.0.1:8788";
+        let same_origin = format!("{}://{}", "http", host);
+        let other_origin = format!("{}://{}", "https", "other.example");
+
+        // Non-browser client (no Origin) is allowed
+        let mut h = HeaderMap::new();
+        h.insert(http::header::HOST, host.parse().unwrap());
+        assert!(validate_mcp_origin(&h, &uri).is_ok());
+
+        // Matching Origin is allowed
+        h.insert(http::header::ORIGIN, same_origin.parse().unwrap());
+        assert!(validate_mcp_origin(&h, &uri).is_ok());
+
+        // Cross-origin Origin is blocked
+        h.insert(http::header::ORIGIN, other_origin.parse().unwrap());
+        assert!(validate_mcp_origin(&h, &uri).is_err());
+
+        // Null Origin is blocked
+        h.insert(http::header::ORIGIN, "null".parse().unwrap());
+        assert!(validate_mcp_origin(&h, &uri).is_err());
+
+        // Cross-site Sec-Fetch-Site is blocked even without Origin
+        let mut h2 = HeaderMap::new();
+        h2.insert(http::header::HOST, host.parse().unwrap());
+        h2.insert("sec-fetch-site", "cross-site".parse().unwrap());
+        assert!(validate_mcp_origin(&h2, &uri).is_err());
+    }
+
+    #[tokio::test]
+    async fn mcp_call_tool_rejects_traversal_before_network_call() {
+        let base = format!("{}://{}", "http", "127.0.0.1:1");
+        let client = McpClient::new(base, "k".repeat(32));
+        let args = json!({ "rule_id": "../settings", "rule": {} });
+        let err = call_tool(
+            &client,
+            "relayarr_rule_update",
+            args.as_object().unwrap(),
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("invalid rule_id"), "{err}");
+
+        let args = json!({ "key_id": "../../status" });
+        let err = call_tool(
+            &client,
+            "relayarr_api_key_revoke",
+            args.as_object().unwrap(),
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("invalid key_id"), "{err}");
     }
 }
