@@ -3371,6 +3371,26 @@ async fn ep_settings_put(
             "admin.session_epoch is managed internally",
         );
     }
+    if principal.starts_with("apikey") {
+        let modifies_admin_creds = val
+            .get("admin")
+            .and_then(|a| a.as_object())
+            .is_some_and(|a| {
+                a.contains_key("password_hash")
+                    || a.contains_key("admin_key")
+                    || a.contains_key("oidc")
+            });
+        let modifies_gateway_creds = val
+            .get("gateway")
+            .and_then(|g| g.as_object())
+            .is_some_and(|g| g.contains_key("seerr_key"));
+        if modifies_admin_creds || modifies_gateway_creds {
+            return json_err(
+                StatusCode::FORBIDDEN,
+                "API keys cannot modify admin or gateway credentials",
+            );
+        }
+    }
     let prev_snapshot = rt.settings_store.snapshot();
     if let Err(e) = rt.settings_store.update(&val) {
         return json_err(
