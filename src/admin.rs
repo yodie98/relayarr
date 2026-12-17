@@ -73,6 +73,23 @@ fn request_scheme(headers: &HeaderMap, uri: &Uri) -> &'static str {
     }
 }
 
+fn request_host_header<'a>(headers: &'a HeaderMap, uri: &'a Uri) -> &'a str {
+    let header = if trust_proxy_headers() {
+        headers
+            .get("x-forwarded-host")
+            .or_else(|| headers.get(http::header::HOST))
+    } else {
+        headers.get(http::header::HOST)
+    };
+    header
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| uri.authority().map(|a| a.as_str()))
+        .unwrap_or("")
+}
+
 fn is_secure_request(headers: &HeaderMap, uri: &Uri) -> bool {
     request_scheme(headers, uri) == "https"
 }
@@ -3345,12 +3362,7 @@ async fn build_settings_view(rt: &GatewayRuntime, headers: &HeaderMap, uri: &Uri
         .settings_store
         .public_view(&effective_services(rt), admin_pub);
     let proto = request_scheme(headers, uri);
-    let hostport = headers
-        .get("x-forwarded-host")
-        .or_else(|| headers.get(http::header::HOST))
-        .and_then(|v| v.to_str().ok())
-        .or_else(|| uri.authority().map(|a| a.as_str()))
-        .unwrap_or("");
+    let hostport = request_host_header(headers, uri);
     let detected = if hostport.is_empty() {
         String::new()
     } else {
@@ -4040,15 +4052,7 @@ fn seerr_enrollment_base(
         app_url
     } else {
         let proto = request_scheme(headers, uri);
-        let hostport = headers
-            .get("x-forwarded-host")
-            .or_else(|| headers.get(http::header::HOST))
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.split(',').next())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| uri.authority().map(|a| a.as_str()))
-            .unwrap_or("");
+        let hostport = request_host_header(headers, uri);
         if hostport.is_empty() {
             return Err("Set the Application URL so Seerr can be enrolled.".to_string());
         }
@@ -5655,5 +5659,22 @@ mod seerr_enrollment_tests {
                 .unwrap_or(""),
             ""
         );
+    }
+
+    #[test]
+    fn request_host_header_ignores_forwarded_host_without_trust_proxy() {
+        let uri: Uri = "/admin/api/settings".parse().unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            http::header::HOST,
+            "relayarr.internal:8791".parse().unwrap(),
+        );
+        headers.insert("x-forwarded-host", "spoofed.example.com".parse().unwrap());
+        if !trust_proxy_headers() {
+            assert_eq!(
+                request_host_header(&headers, &uri),
+                "relayarr.internal:8791"
+            );
+        }
     }
 }
