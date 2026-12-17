@@ -5315,8 +5315,12 @@ fn mcp_unauthorized() -> Response {
 async fn ep_mcp(
     State(state): State<Arc<GatewayState>>,
     headers: HeaderMap,
+    uri: Uri,
     body: Bytes,
 ) -> Response {
+    if let Err(msg) = crate::mcp::validate_mcp_origin(&headers, &uri) {
+        return json_err(StatusCode::FORBIDDEN, msg);
+    }
     let active = state.current();
     let enabled = active
         .runtime
