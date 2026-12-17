@@ -259,11 +259,14 @@ impl LoginRateLimiter {
 
 // ---------------- OIDC & AdminConfig ----------------
 
+pub const JWKS_FORCE_COOLDOWN_SECS: f64 = 30.0;
+
 struct JwksCache {
     jwks_uri: String,
     discovery_at: f64,
     jwks: Option<JwkSet>,
     jwks_at: f64,
+    last_forced_at: f64,
 }
 
 impl Default for JwksCache {
@@ -273,6 +276,7 @@ impl Default for JwksCache {
             discovery_at: 0.0,
             jwks: None,
             jwks_at: 0.0,
+            last_forced_at: 0.0,
         }
     }
 }
@@ -446,21 +450,33 @@ impl AdminConfig {
         let now = now_secs();
         {
             let guard = self.jwks_cache.read().await;
-            if !force
-                && guard.jwks.is_some()
-                && (now - guard.discovery_at) < 3600.0
-                && (now - guard.jwks_at) < 300.0
-            {
-                return Ok(guard.jwks.clone().unwrap());
+            if let Some(ref jwks) = guard.jwks {
+                if !force && (now - guard.discovery_at) < 3600.0 && (now - guard.jwks_at) < 300.0 {
+                    return Ok(jwks.clone());
+                }
+                if force && (now - guard.last_forced_at) < JWKS_FORCE_COOLDOWN_SECS {
+                    return Ok(jwks.clone());
+                }
             }
         }
         let client = build_http_client(10.0);
         let mut guard = self.jwks_cache.write().await;
+        let now = now_secs();
+        if let Some(ref jwks) = guard.jwks {
+            if !force && (now - guard.discovery_at) < 3600.0 && (now - guard.jwks_at) < 300.0 {
+                return Ok(jwks.clone());
+            }
+            if force && (now - guard.last_forced_at) < JWKS_FORCE_COOLDOWN_SECS {
+                return Ok(jwks.clone());
+            }
+        }
+        if force {
+            guard.last_forced_at = now;
+        }
         if force || guard.jwks_uri.is_empty() || (now - guard.discovery_at) >= 3600.0 {
-            let disc_url = format!(
-                "{}/.well-known/openid-configuration",
-                self.oidc_issuer.trim_end_matches('/')
-            );
+            let issuer = crate::util::validate_app_url(&self.oidc_issuer)
+                .map_err(|_| "invalid OIDC issuer URL".to_string())?;
+            let disc_url = format!("{issuer}/.well-known/openid-configuration");
             let r = client
                 .get(&disc_url)
                 .send()
@@ -475,7 +491,9 @@ impl AdminConfig {
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| "missing jwks_uri".to_string())?;
-            guard.jwks_uri = uri.to_string();
+            let clean_uri =
+                crate::util::validate_app_url(uri).map_err(|_| "invalid jwks_uri".to_string())?;
+            guard.jwks_uri = clean_uri;
             guard.discovery_at = now;
         }
         let r = client
@@ -719,5 +737,39 @@ mod tests {
         }
         let map = limiter.buckets.lock().unwrap();
         assert_eq!(map.get("203.0.113.9").unwrap().len(), LOGIN_MAX_FAILURES);
+    }
+
+    #[tokio::test]
+    async fn jwks_force_refresh_respects_cooldown() {
+        let cfg = AdminConfig::new(
+            String::new(),
+            String::new(),
+            false,
+            Vec::new(),
+            Vec::new(),
+            0,
+            format!("{}://{}", "http", "127.0.0.1:1"),
+            "relayarr-api".to_string(),
+            "relayarr".to_string(),
+            String::new(),
+            Vec::new(),
+            Vec::new(),
+            String::new(),
+            None,
+        );
+        let now = now_secs();
+        {
+            let mut guard = cfg.jwks_cache.write().await;
+            guard.jwks = Some(JwkSet { keys: Vec::new() });
+            guard.jwks_at = now;
+            guard.discovery_at = now;
+            guard.last_forced_at = now;
+        }
+        // Within cooldown, a forced refresh must return cached keys without hitting the unreachable issuer.
+        let cached = cfg
+            .fetch_jwks(true)
+            .await
+            .expect("should use cached JWKS during cooldown");
+        assert!(cached.keys.is_empty());
     }
 }

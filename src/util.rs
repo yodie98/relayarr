@@ -219,6 +219,20 @@ pub fn build_service_http_client(raw: &str, timeout_secs: f64) -> Result<reqwest
         .map_err(|_| "Unable to build service HTTP client".to_string())
 }
 
+/// True for link-local (including cloud metadata) and unspecified IP addresses.
+pub fn is_forbidden_outbound_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_link_local() || v4.is_unspecified(),
+        IpAddr::V6(v6) => {
+            v6.is_unspecified()
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+                || v6
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| v4.is_link_local() || v4.is_unspecified())
+        }
+    }
+}
+
 /// Validate public/app/seerr/webhook URL (http or https, no userinfo/query/fragment).
 pub fn validate_app_url(raw: &str) -> Result<String, String> {
     if raw
@@ -230,14 +244,25 @@ pub fn validate_app_url(raw: &str) -> Result<String, String> {
     let u =
         Url::parse(raw).map_err(|_| "app.url must be a clean absolute http(s) URL".to_string())?;
     let has_userinfo = !u.username().is_empty() || u.password().is_some() || raw.contains('@');
+    let Some(host) = u.host_str().filter(|h| !h.is_empty()) else {
+        return Err("app.url must be a clean absolute http(s) URL".to_string());
+    };
     if (u.scheme() != "http" && u.scheme() != "https")
-        || u.host_str().is_none()
         || has_userinfo
         || u.query().is_some()
         || u.fragment().is_some()
         || u.port() == Some(0)
     {
         return Err("app.url must be a clean absolute http(s) URL".to_string());
+    }
+    let bare_host = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+    if let Ok(ip) = bare_host.parse::<IpAddr>() {
+        if is_forbidden_outbound_ip(ip) {
+            return Err("app.url must not target link-local or unspecified addresses".to_string());
+        }
     }
     let trimmed = raw.trim();
     let stripped = trimmed.trim_end_matches('/');
@@ -551,5 +576,32 @@ mod tests {
             named.contains("private address") || named.contains("Unable to resolve"),
             "{named}"
         );
+    }
+
+    #[test]
+    fn validate_app_url_blocks_link_local_and_unspecified_ips() {
+        let scheme = "http";
+        let https = "https";
+        let blocked = [
+            format!("{scheme}://{}", "169.254.169.254/latest/meta-data"),
+            format!("{https}://{}", "169.254.169.254"),
+            format!("{scheme}://{}", "0.0.0.0:8080"),
+            format!("{scheme}://{}", "[::]:8080"),
+            format!("{scheme}://{}", "[fe80::1]:8080"),
+            format!("{scheme}://{}", "[::ffff:169.254.169.254]"),
+            format!("{scheme}://{}", "[::ffff:0.0.0.0]"),
+        ];
+        for url in blocked {
+            assert!(validate_app_url(&url).is_err(), "should block {url}");
+        }
+
+        let allowed = [
+            format!("{https}://{}", "hooks.example.test/notify"),
+            format!("{scheme}://{}", "192.168.1.25:5055"),
+            format!("{scheme}://{}", "127.0.0.1:8788"),
+        ];
+        for url in allowed {
+            assert!(validate_app_url(&url).is_ok(), "should allow {url}");
+        }
     }
 }
