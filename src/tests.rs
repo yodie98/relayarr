@@ -554,7 +554,7 @@ fn test_shared_caller_key_is_not_labeled_as_tautulli() {
         map.get(&fingerprint(&radarr_only)).map(String::as_str),
         Some("radarr")
     );
-    assert!(map.get(&fingerprint(&shared)).is_none());
+    assert!(!map.contains_key(&fingerprint(&shared)));
 }
 
 #[test]
