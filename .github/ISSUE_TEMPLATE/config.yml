@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/yodie98/relayarr/security/advisories/new
+    about: Report privately, not as a public issue.
+  - name: Ask a question
+    url: https://github.com/yodie98/relayarr/discussions
+    about: Support questions and general discussion. Issues are for bugs and features.
