@@ -11,7 +11,23 @@ use serde_json::{Value, json};
 
 use crate::metadata::build_http_client;
 use crate::settings_store::SettingsStore;
-use crate::util::now_secs;
+use crate::util::{now_secs, validate_app_url};
+
+/// Validate an ntfy topic segment (single path segment, no traversal or query/fragment delimiters).
+pub fn validate_ntfy_topic(topic: &str) -> Result<&str, String> {
+    let trimmed = topic.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 128
+        || trimmed == "."
+        || trimmed == ".."
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err("InvalidNtfyTopic".to_string());
+    }
+    Ok(trimmed)
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct SmtpSettings {
@@ -139,13 +155,14 @@ impl Notifier {
     }
 
     async fn send_discord(url: &str, subject: &str, body: &str) -> Result<(), String> {
+        let clean_url = validate_app_url(url).map_err(|_| "InvalidWebhookUrl".to_string())?;
         let content: String = format!("**{subject}**\n{body}")
             .chars()
             .take(1900)
             .collect();
         let client = build_http_client(10.0);
         let r = client
-            .post(url)
+            .post(&clean_url)
             .json(&json!({ "content": content }))
             .send()
             .await
@@ -163,11 +180,9 @@ impl Notifier {
         subject: &str,
         body: &str,
     ) -> Result<(), String> {
-        let target = format!(
-            "{}/{}",
-            url.trim_end_matches('/'),
-            topic.trim_start_matches('/')
-        );
+        let clean_url = validate_app_url(url).map_err(|_| "InvalidNtfyUrl".to_string())?;
+        let clean_topic = validate_ntfy_topic(topic)?;
+        let target = format!("{clean_url}/{clean_topic}");
         let title: String = subject.chars().take(120).collect();
         let client = build_http_client(10.0);
         let mut req = client
@@ -185,9 +200,10 @@ impl Notifier {
     }
 
     async fn send_webhook(url: &str, kind: &str, subject: &str, body: &str) -> Result<(), String> {
+        let clean_url = validate_app_url(url).map_err(|_| "InvalidWebhookUrl".to_string())?;
         let client = build_http_client(10.0);
         let r = client
-            .post(url)
+            .post(&clean_url)
             .json(&json!({
                 "event": kind,
                 "subject": subject,
@@ -326,5 +342,67 @@ impl Notifier {
             }
             _ => (false, "unknown-channel".to_string()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_ntfy_topic_rejects_traversal_and_delimiters() {
+        assert_eq!(
+            validate_ntfy_topic("relayarr-alerts").unwrap(),
+            "relayarr-alerts"
+        );
+        assert_eq!(validate_ntfy_topic("ops_v1.2").unwrap(), "ops_v1.2");
+
+        for bad in [
+            "",
+            "   ",
+            ".",
+            "..",
+            "../admin",
+            "topic/sub",
+            "topic?priority=high",
+            "topic#frag",
+            "topic%2Fsub",
+            "topic with space",
+        ] {
+            assert!(validate_ntfy_topic(bad).is_err(), "should reject {bad:?}");
+        }
+        let oversized = "a".repeat(129);
+        assert!(validate_ntfy_topic(&oversized).is_err());
+    }
+
+    #[tokio::test]
+    async fn notification_senders_reject_forbidden_urls_and_topics() {
+        let meta_url = format!("{}://{}", "http", "169.254.169.254/latest");
+        assert_eq!(
+            Notifier::send_discord(&meta_url, "s", "b")
+                .await
+                .unwrap_err(),
+            "InvalidWebhookUrl"
+        );
+        assert_eq!(
+            Notifier::send_webhook(&meta_url, "blocked", "s", "b")
+                .await
+                .unwrap_err(),
+            "InvalidWebhookUrl"
+        );
+        assert_eq!(
+            Notifier::send_ntfy(&meta_url, "alerts", "", "s", "b")
+                .await
+                .unwrap_err(),
+            "InvalidNtfyUrl"
+        );
+
+        let ok_ntfy = format!("{}://{}", "https", "ntfy.example.test");
+        assert_eq!(
+            Notifier::send_ntfy(&ok_ntfy, "../secret", "", "s", "b")
+                .await
+                .unwrap_err(),
+            "InvalidNtfyTopic"
+        );
     }
 }
