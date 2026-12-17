@@ -603,10 +603,12 @@ impl RadarrAdapter {
             || (route == "command"
                 && work_body.get("name").and_then(|v| v.as_str()) == Some("MoviesSearch"))
         {
-            let target = if method == Method::PUT {
-                as_pos_i64(work_body.get("id")).unwrap()
+            let Some(target) = (if method == Method::PUT {
+                as_pos_i64(work_body.get("id"))
             } else {
-                as_pos_i64(work_body["movieIds"].get(0)).unwrap()
+                as_pos_i64(work_body["movieIds"].get(0))
+            }) else {
+                return json_err(StatusCode::BAD_REQUEST, "Request rejected");
             };
             let Ok(resp) = self
                 .upstream_request(reqwest::Method::GET, &format!("movie/{target}"))
@@ -661,7 +663,9 @@ impl RadarrAdapter {
                 "title": tobj.get("title").and_then(|v| v.as_str()),
             }));
             if method == Method::PUT {
-                let bobj = work_body.as_object().unwrap();
+                let Some(bobj) = work_body.as_object() else {
+                    return json_err(StatusCode::BAD_REQUEST, "Request rejected");
+                };
                 if as_pos_i64(bobj.get("tmdbId")) != Some(t_tmdb)
                     || bobj.get("rootFolderPath").and_then(|v| v.as_str())
                         != Some(root_folder.as_str())
@@ -747,7 +751,9 @@ impl RadarrAdapter {
         }
 
         if method == Method::POST && route == "movie" {
-            let tmdb_id = as_pos_i64(work_body.get("tmdbId")).unwrap();
+            let Some(tmdb_id) = as_pos_i64(work_body.get("tmdbId")) else {
+                return json_err(StatusCode::BAD_REQUEST, "Request rejected");
+            };
             let Ok(existing_resp) = self
                 .upstream_request(reqwest::Method::GET, "movie")
                 .query(&[("tmdbId", tmdb_id.to_string())])
@@ -977,7 +983,9 @@ impl RadarrAdapter {
 
         if !refresh_only {
             if route == "command" {
-                let mid = as_pos_i64(body["movieIds"].get(0)).unwrap();
+                let Some(mid) = as_pos_i64(body["movieIds"].get(0)) else {
+                    return json_err(StatusCode::BAD_REQUEST, "Request rejected");
+                };
                 let Ok(resp) = self
                     .upstream_request(reqwest::Method::GET, &format!("movie/{mid}"))
                     .send()
@@ -1009,9 +1017,14 @@ impl RadarrAdapter {
                 tmdb_id = tid;
                 movie = Some(mval);
             } else {
-                tmdb_id = as_pos_i64(body.get("tmdbId")).unwrap();
+                let Some(tid) = as_pos_i64(body.get("tmdbId")) else {
+                    return json_err(StatusCode::BAD_REQUEST, "Request rejected");
+                };
+                tmdb_id = tid;
                 if method == "PUT" {
-                    let mid = as_pos_i64(body.get("id")).unwrap();
+                    let Some(mid) = as_pos_i64(body.get("id")) else {
+                        return json_err(StatusCode::BAD_REQUEST, "Request rejected");
+                    };
                     let Ok(resp) = self
                         .upstream_request(reqwest::Method::GET, &format!("movie/{mid}"))
                         .send()
@@ -1242,9 +1255,15 @@ impl RadarrAdapter {
 
             if route == "command" || method == "PUT" {
                 let target_id = if route == "command" {
-                    as_pos_i64(movie.as_ref().and_then(|m| m.get("id"))).unwrap()
+                    as_pos_i64(movie.as_ref().and_then(|m| m.get("id")))
                 } else {
-                    as_pos_i64(body.get("id")).unwrap()
+                    as_pos_i64(body.get("id"))
+                };
+                let Some(target_id) = target_id else {
+                    return json_err(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Movie identity unavailable",
+                    );
                 };
                 let Ok(q_resp) = self
                     .upstream_request(reqwest::Method::GET, "queue")
@@ -1379,7 +1398,15 @@ impl RadarrAdapter {
                                 "Profile update failed; search not forwarded",
                             );
                         }
-                        let mid = as_pos_i64(mval.get("id")).unwrap();
+                        let Some(mid) = as_pos_i64(mval.get("id")) else {
+                            if let Some(ref op_key) = operation_key {
+                                let _ = self.journal.abandon(op_key);
+                            }
+                            return json_err(
+                                StatusCode::SERVICE_UNAVAILABLE,
+                                "Movie identity unavailable",
+                            );
+                        };
                         let Ok(ver) = self
                             .upstream_request(reqwest::Method::GET, &format!("movie/{mid}"))
                             .send()

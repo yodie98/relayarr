@@ -3620,9 +3620,11 @@ async fn ep_settings_test(
 ) -> Response {
     let active = state.current();
     let rt = &active.runtime;
-    if let Err(r) = require_auth_allow_read_post(rt, &headers).await {
-        return r;
-    }
+    let principal = match require_auth_allow_read_post(rt, &headers).await {
+        Ok((p, _)) => p,
+        Err(r) => return r,
+    };
+    let read_only = principal.starts_with("apikey-read:");
     let val = serde_json::from_slice::<Value>(&body).unwrap_or_else(|_| json!({}));
     let service = val.get("service").and_then(|v| v.as_str()).unwrap_or("");
 
@@ -3648,6 +3650,15 @@ async fn ep_settings_test(
             .unwrap_or("")
             .trim()
             .to_string();
+        if read_only
+            && ((!supplied_base.is_empty() && supplied_base != saved_base)
+                || !supplied_key.is_empty())
+        {
+            return json_err(
+                StatusCode::FORBIDDEN,
+                "read-only API key cannot override the connection test",
+            );
+        }
         let key = if !supplied_key.is_empty() {
             supplied_key
         } else if !url_changed {
@@ -3739,6 +3750,14 @@ async fn ep_settings_test(
         .unwrap_or("")
         .trim()
         .to_string();
+    if read_only
+        && ((!supplied_url.is_empty() && supplied_url != saved_url) || !supplied_key.is_empty())
+    {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "read-only API key cannot override the connection test",
+        );
+    }
     let key = if !supplied_key.is_empty() {
         supplied_key
     } else if !url_changed {

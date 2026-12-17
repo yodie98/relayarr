@@ -907,8 +907,10 @@ impl SonarrAdapter {
         let obj = body.as_object().ok_or(SonarrErr::Rejected(400))?;
 
         // PUT /series
-        if route == "series" && as_pos_i64(obj.get("id")).is_some() {
-            let sid = as_pos_i64(obj.get("id")).unwrap();
+        if route == "series" {
+            let Some(sid) = as_pos_i64(obj.get("id")) else {
+                return self.add_series(body, deadline, decision_meta).await;
+            };
             let fresh = self.series_readback(sid, deadline).await?;
             self.check_identity(&fresh)?;
             let fresh_obj = fresh.as_object().ok_or(SonarrErr::Rejected(503))?;
@@ -926,7 +928,9 @@ impl SonarrAdapter {
 
             let mut trusted_lookup: Option<Map<String, Value>> = None;
             if LOOKUP_FIELDS.iter().any(|f| obj.contains_key(*f)) {
-                let tvdb_id = as_pos_i64(fresh_obj.get("tvdbId")).unwrap();
+                let Some(tvdb_id) = as_pos_i64(fresh_obj.get("tvdbId")) else {
+                    return Err(SonarrErr::Rejected(503));
+                };
                 let mut p = HashMap::new();
                 p.insert("term".into(), format!("tvdb:{tvdb_id}"));
                 let rows_val = self
@@ -940,7 +944,7 @@ impl SonarrAdapter {
                     .await?;
                 let rows = rows_val.as_array().ok_or(SonarrErr::Rejected(503))?;
                 req_cond(rows.len() == 1 && rows[0].is_object(), 503)?;
-                let tl = rows[0].as_object().unwrap().clone();
+                let tl = rows[0].as_object().ok_or(SonarrErr::Rejected(503))?.clone();
                 req_cond(
                     as_pos_i64(tl.get("id")) == Some(sid)
                         && as_pos_i64(tl.get("tvdbId")) == Some(tvdb_id),
@@ -992,10 +996,10 @@ impl SonarrAdapter {
             req_cond(incoming.len() == fresh_seasons.len(), 400)?;
 
             let mut updated = fresh.clone();
-            let dest_seasons = updated
-                .get_mut("seasons")
-                .and_then(|v| v.as_array_mut())
-                .unwrap();
+            let Some(dest_seasons) = updated.get_mut("seasons").and_then(|v| v.as_array_mut())
+            else {
+                return Err(SonarrErr::Rejected(503));
+            };
 
             for ((old, new_val), dest) in fresh_seasons
                 .iter()
@@ -1162,11 +1166,6 @@ impl SonarrAdapter {
             return Ok(result);
         }
 
-        // POST /series
-        if route == "series" {
-            return self.add_series(body, deadline, decision_meta).await;
-        }
-
         // POST /command (MissingEpisodeSearch)
         req_cond(
             obj.len() == 2
@@ -1174,7 +1173,9 @@ impl SonarrAdapter {
                 && as_pos_i64(obj.get("seriesId")).is_some(),
             403,
         )?;
-        let target = as_pos_i64(obj.get("seriesId")).unwrap();
+        let Some(target) = as_pos_i64(obj.get("seriesId")) else {
+            return Err(SonarrErr::Rejected(403));
+        };
         let fresh = self.series_readback(target, deadline).await?;
         self.check_identity(&fresh)?;
         let rows = self.episodes_for(target, deadline).await?;

@@ -1050,6 +1050,85 @@ async fn test_end_to_end_gateway_admin_adapters_and_mcp() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 
+    let probe_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let probe_hits_route = Arc::clone(&probe_hits);
+    let probe = Router::new().route(
+        "/api/v3/system/status",
+        get(move || {
+            let probe_hits_route = Arc::clone(&probe_hits_route);
+            async move {
+                probe_hits_route.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Json(json!({"version": "probe"}))
+            }
+        }),
+    );
+    let probe_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let probe_addr = probe_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(probe_listener, probe).await;
+    });
+    let probe_url = format!("http://{probe_addr}/api/v3");
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/admin/api/settings/test")
+                .header("Authorization", format!("Bearer {ro_key}"))
+                .header("content-type", "application/json")
+                .body(Body::from(format!(
+                    r#"{{"service":"radarr","url":"{probe_url}","key":"{}"}}"#,
+                    "Z".repeat(36)
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    assert_eq!(probe_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/admin/api/settings/test")
+                .header("Authorization", format!("Bearer {ro_key}"))
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"service":"radarr"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let tested: Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(tested["ok"], json!(true));
+    assert_eq!(tested["detail"], json!("5.14.0"));
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/admin/api/settings/test")
+                .header("X-Relayarr-Admin-Key", &admin_key)
+                .header("content-type", "application/json")
+                .body(Body::from(format!(
+                    r#"{{"service":"radarr","url":"{probe_url}","key":"{}"}}"#,
+                    "Z".repeat(36)
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let tested: Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(tested["ok"], json!(true));
+    assert_eq!(probe_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+
     // Live settings hot-reload via PUT /admin/api/settings
     let resp = app
         .clone()
@@ -1927,4 +2006,155 @@ async fn test_mcp_uses_admin_port_and_stays_off_the_data_plane() {
         .await
         .unwrap();
     assert_eq!(leaked.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn test_short_upstream_json_returns_error() {
+    use axum::body::Bytes;
+    use axum::http::HeaderMap;
+
+    use crate::metadata::MetadataClassifier;
+    use crate::radarr::{RadarrAdapter, RadarrConfig};
+    use crate::sonarr::{SonarrAdapter, SonarrConfig};
+
+    let caller = "C".repeat(36);
+    let backend = "B".repeat(36);
+
+    let radarr_mock = Router::new().route("/api/v3/movie/5", get(|| async { Json(json!({})) }));
+    let r_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let r_addr = r_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(r_listener, radarr_mock).await;
+    });
+    let dir = TempDir::new().unwrap();
+    let radarr = RadarrAdapter::new(
+        RadarrConfig {
+            upstream_url: format!("http://{r_addr}/api/v3"),
+            caller_key: caller.clone(),
+            backend_key: backend.clone(),
+            shared_caller_key: String::new(),
+            state_path: dir.path().join("radarr.db"),
+            upstream_host: None,
+            request_timeout: 5.0,
+            max_body_bytes: 1024 * 1024,
+            allowed_root_folders: vec!["/movies".into()],
+            allowed_tag_ids: vec![],
+            minimum_availability: "released".into(),
+        },
+        MetadataClassifier {
+            policy_path: repo_policy_path(),
+            upstream_url: format!("http://{r_addr}/api/v3"),
+            backend_key: backend.clone(),
+            upstream_host: None,
+            timeout_secs: 5.0,
+            rules_store: None,
+        },
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert("x-api-key", caller.parse().unwrap());
+    let resp = radarr
+        .handle(
+            Method::POST,
+            "/radarr/api/v3/command".parse().unwrap(),
+            headers,
+            Bytes::from(r#"{"name":"MoviesSearch","movieIds":[5]}"#),
+        )
+        .await;
+    assert!(resp.status().is_client_error() || resp.status().is_server_error());
+
+    let sonarr_mock = Router::new().route("/api/v3/series/3", get(|| async { Json(json!({})) }));
+    let s_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let s_addr = s_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(s_listener, sonarr_mock).await;
+    });
+    let sonarr = SonarrAdapter::new(
+        SonarrConfig {
+            upstream_url: format!("http://{s_addr}/api/v3"),
+            caller_key: caller.clone(),
+            backend_key: backend,
+            shared_caller_key: String::new(),
+            state_path: dir.path().join("sonarr.db"),
+            allowed_root_folders: vec!["/tv".into()],
+            request_timeout: 5.0,
+        },
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert("x-api-key", caller.parse().unwrap());
+    let resp = sonarr
+        .handle(
+            Method::PUT,
+            "/sonarr/api/v3/series".parse().unwrap(),
+            headers,
+            Bytes::from(r#"{"id":3,"monitored":true,"seasons":[]}"#),
+        )
+        .await;
+    assert!(resp.status().is_client_error() || resp.status().is_server_error());
+}
+
+#[test]
+fn test_broken_caller_key_and_smtp_files_fail_startup() {
+    let dir = TempDir::new().unwrap();
+    let seerr = "E".repeat(40);
+    fs::write(
+        dir.path().join("settings.json"),
+        format!(r#"{{"gateway":{{"seerr_key":"{seerr}"}}}}"#),
+    )
+    .unwrap();
+    let caller_path = dir.path().join("radarr-caller");
+    fs::write(&caller_path, "R".repeat(36)).unwrap();
+    fs::set_permissions(&caller_path, fs::Permissions::from_mode(0o644)).unwrap();
+    let backend = write_secret(&dir, "radarr-backend", &"r".repeat(36));
+    let mut env = HashMap::new();
+    env.insert(
+        "RELAYARR_STATE_DIR".into(),
+        dir.path().to_string_lossy().to_string(),
+    );
+    env.insert("RADARR_URL".into(), "http://127.0.0.1:9/api/v3".into());
+    env.insert(
+        "RADARR_CALLER_KEY_FILE".into(),
+        caller_path.to_string_lossy().to_string(),
+    );
+    env.insert("RADARR_KEY_FILE".into(), backend);
+    let err = match load_gateway_runtime(&env, None, None) {
+        Err(e) => e,
+        Ok(_) => panic!("broken caller key file must fail startup"),
+    };
+    assert!(
+        err.contains("permissions") || err.contains("Secret file"),
+        "{err}"
+    );
+
+    let dir = TempDir::new().unwrap();
+    let admin = write_secret(&dir, "admin", &"A".repeat(40));
+    let smtp = dir.path().join("smtp-link");
+    std::os::unix::fs::symlink("/etc/hostname", &smtp).unwrap();
+    let mut env = HashMap::new();
+    env.insert(
+        "RELAYARR_STATE_DIR".into(),
+        dir.path().to_string_lossy().to_string(),
+    );
+    env.insert("RELAYARR_ADMIN_KEY_FILE".into(), admin);
+    env.insert("RELAYARR_SMTP_HOST".into(), "smtp.example.com".into());
+    env.insert(
+        "RELAYARR_SMTP_PASSWORD_FILE".into(),
+        smtp.to_string_lossy().to_string(),
+    );
+    let err = match load_gateway_runtime(&env, None, None) {
+        Err(e) => e,
+        Ok(_) => panic!("smtp password symlink must fail startup"),
+    };
+    assert!(
+        err.contains("symlink") || err.contains("Unable to open") || err.contains("Secret file"),
+        "{err}"
+    );
 }
