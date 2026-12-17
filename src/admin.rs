@@ -5237,10 +5237,38 @@ async fn ep_not_found() -> Response {
 
 // ---------------- Router construction ----------------
 
+const ADMIN_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http:; font-src 'self' data:; connect-src 'self' https: http:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'";
+
+fn is_admin_surface_path(path: &str) -> bool {
+    path == "/" || path == "/admin" || path.starts_with("/admin/") || path == "/mcp"
+}
+
+async fn admin_security_headers_middleware(req: Request, next: Next) -> Response {
+    let is_admin = is_admin_surface_path(req.uri().path());
+    let mut resp = next.run(req).await;
+    if is_admin {
+        let headers = resp.headers_mut();
+        headers
+            .entry(http::header::X_CONTENT_TYPE_OPTIONS)
+            .or_insert_with(|| HeaderValue::from_static("nosniff"));
+        headers
+            .entry(http::header::X_FRAME_OPTIONS)
+            .or_insert_with(|| HeaderValue::from_static("DENY"));
+        headers
+            .entry(http::header::REFERRER_POLICY)
+            .or_insert_with(|| HeaderValue::from_static("no-referrer"));
+        headers
+            .entry(http::header::CONTENT_SECURITY_POLICY)
+            .or_insert_with(|| HeaderValue::from_static(ADMIN_CSP));
+    }
+    resp
+}
+
 fn finish_router(router: Router<Arc<GatewayState>>, state: Arc<GatewayState>) -> Router {
     router
         .fallback(ep_not_found)
         .layer(middleware::from_fn(csrf_origin_middleware))
+        .layer(middleware::from_fn(admin_security_headers_middleware))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),
             audit_middleware,
@@ -5680,5 +5708,58 @@ mod seerr_enrollment_tests {
                 "relayarr.internal:8791"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn admin_security_headers_applied_only_to_admin_surface() {
+        use tower::ServiceExt;
+
+        let app = Router::new()
+            .route("/admin/ui/", get(|| async { "ok" }))
+            .route("/admin/api/auth/session", get(|| async { "ok" }))
+            .route("/radarr/api/v3/system/status", get(|| async { "ok" }))
+            .layer(middleware::from_fn(admin_security_headers_middleware));
+
+        for path in ["/admin/ui/", "/admin/api/auth/session"] {
+            let req = Request::builder()
+                .uri(path)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(
+                resp.headers()
+                    .get(http::header::X_CONTENT_TYPE_OPTIONS)
+                    .unwrap(),
+                "nosniff"
+            );
+            assert_eq!(
+                resp.headers().get(http::header::X_FRAME_OPTIONS).unwrap(),
+                "DENY"
+            );
+            assert_eq!(
+                resp.headers().get(http::header::REFERRER_POLICY).unwrap(),
+                "no-referrer"
+            );
+            let csp = resp
+                .headers()
+                .get(http::header::CONTENT_SECURITY_POLICY)
+                .unwrap()
+                .to_str()
+                .unwrap();
+            assert!(csp.contains("frame-ancestors 'none'"));
+            assert!(csp.contains("object-src 'none'"));
+        }
+
+        let req = Request::builder()
+            .uri("/radarr/api/v3/system/status")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert!(resp.headers().get(http::header::X_FRAME_OPTIONS).is_none());
+        assert!(
+            resp.headers()
+                .get(http::header::CONTENT_SECURITY_POLICY)
+                .is_none()
+        );
     }
 }
