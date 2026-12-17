@@ -40,24 +40,17 @@ jobs:
             build-mode: none
             category: "/language:javascript-typescript"
           - language: rust
-            build-mode: manual
+            build-mode: none
             category: "/language:rust"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - if: matrix.language == 'rust'
-        uses: dtolnay/rust-toolchain@stable
-      - if: matrix.language == 'rust'
-        uses: Swatinem/rust-cache@v2
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v4
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
-      - if: matrix.build-mode == 'manual' && matrix.language == 'rust'
-        name: Build Rust (manual build mode)
-        run: cargo build --locked --all-targets
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@v4
         with:
