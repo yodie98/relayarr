@@ -195,6 +195,10 @@ function ServiceCard({ name, view, savedRoots, effectiveRoots, onSaved }: {
 
   const extraSaved = selected.filter((p) => !(folders || []).some((f) => f.path === p));
   const missingRootFolder = isArrService && foldersLoaded && selected.length === 0;
+  const savedUrl = completeServiceUrl(name, view?.[meta.urlField] || "");
+  const testUrl = completeServiceUrl(name, url || savedUrl);
+  const hasTestKey = Boolean(key.trim() || (testUrl === savedUrl && view?.key?.set));
+  const canTest = Boolean(testUrl && hasTestKey);
 
   return (
     <Card>
@@ -216,7 +220,12 @@ function ServiceCard({ name, view, savedRoots, effectiveRoots, onSaved }: {
             </Field>
             <KeyField label={meta.keyLabel} saved={view?.key} value={key} onChange={setKey} />
             <div className="flex gap-2">
-              <Button variant="outline" onClick={test} disabled={busy !== ""}>
+              <Button
+                variant="outline"
+                onClick={test}
+                disabled={busy !== "" || !canTest}
+                title={!canTest ? "Enter or save a service URL and API key to test the connection." : undefined}
+              >
                 {busy === "test" ? <Loader2 className="size-4 animate-spin" /> : <PlugZap className="size-4" />} Test connection
               </Button>
               <Button onClick={save} disabled={busy !== "" || missingRootFolder}>
