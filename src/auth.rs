@@ -168,6 +168,7 @@ pub fn derive_session_secret(base: &[u8], epoch: i64) -> Vec<u8> {
 
 pub const LOGIN_WINDOW_SECS: f64 = 600.0;
 pub const LOGIN_MAX_FAILURES: usize = 8;
+pub const LOGIN_MAX_BUCKETS: usize = 4096;
 
 #[derive(Default)]
 pub struct LoginRateLimiter {
@@ -222,10 +223,36 @@ impl LoginRateLimiter {
 
     pub fn record_failure(&self, peer: Option<SocketAddr>, headers: &HeaderMap) {
         let key = Self::client_key(peer, headers);
-        let now = now_secs();
+        self.record_failure_for_key(key, now_secs());
+    }
+
+    fn record_failure_for_key(&self, key: String, now: f64) {
         let mut map = self.buckets.lock().unwrap();
         let mut hits = Self::prune_locked(&mut map, &key, now);
         hits.push(now);
+        if hits.len() > LOGIN_MAX_FAILURES {
+            let excess = hits.len() - LOGIN_MAX_FAILURES;
+            hits.drain(..excess);
+        }
+        if !map.contains_key(&key) && map.len() >= LOGIN_MAX_BUCKETS {
+            map.retain(|_, v| {
+                v.retain(|&t| now - t < LOGIN_WINDOW_SECS);
+                !v.is_empty()
+            });
+            if map.len() >= LOGIN_MAX_BUCKETS {
+                if let Some(oldest_key) = map
+                    .iter()
+                    .min_by(|(_, a), (_, b)| {
+                        let la = a.last().copied().unwrap_or(0.0);
+                        let lb = b.last().copied().unwrap_or(0.0);
+                        la.total_cmp(&lb)
+                    })
+                    .map(|(k, _)| k.clone())
+                {
+                    map.remove(&oldest_key);
+                }
+            }
+        }
         map.insert(key, hits);
     }
 }
@@ -672,5 +699,25 @@ mod tests {
                 "127.0.0.1"
             );
         }
+    }
+
+    #[test]
+    fn login_rate_limiter_caps_buckets_and_per_key_hits() {
+        let limiter = LoginRateLimiter::default();
+        let now = now_secs();
+        for i in 0..(LOGIN_MAX_BUCKETS + 64) {
+            limiter.record_failure_for_key(format!("198.51.100.{i}"), now + (i as f64) * 0.001);
+        }
+        let map = limiter.buckets.lock().unwrap();
+        assert_eq!(map.len(), LOGIN_MAX_BUCKETS);
+        assert!(!map.contains_key("198.51.100.0"));
+        assert!(map.contains_key(&format!("198.51.100.{}", LOGIN_MAX_BUCKETS + 63)));
+        drop(map);
+
+        for i in 0..(LOGIN_MAX_FAILURES * 3) {
+            limiter.record_failure_for_key("203.0.113.9".to_string(), now + (i as f64) * 0.01);
+        }
+        let map = limiter.buckets.lock().unwrap();
+        assert_eq!(map.get("203.0.113.9").unwrap().len(), LOGIN_MAX_FAILURES);
     }
 }

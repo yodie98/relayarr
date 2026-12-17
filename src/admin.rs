@@ -3506,6 +3506,16 @@ async fn ep_settings_put(
             "admin.session_epoch is managed internally",
         );
     }
+    if val
+        .get("admin")
+        .and_then(|a| a.as_object())
+        .is_some_and(|a| a.contains_key("password_hash"))
+    {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "use POST /admin/api/settings/password to change the admin password",
+        );
+    }
     if principal.starts_with("apikey") {
         let modifies_admin_creds = val
             .get("admin")
@@ -5593,5 +5603,57 @@ mod seerr_enrollment_tests {
             "http://evil.example/page".parse().unwrap(),
         );
         assert!(check_admin_csrf(&Method::POST, uri.path(), &h, &uri).is_err());
+    }
+
+    #[tokio::test]
+    async fn settings_put_rejects_direct_password_hash_overwrite() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use std::os::unix::fs::PermissionsExt;
+        use tempfile::TempDir;
+        use tower::ServiceExt;
+
+        let dir = TempDir::new().unwrap();
+        let admin_key = "a".repeat(40);
+        let key_path = dir.path().join("admin-key");
+        fs::write(&key_path, &admin_key).unwrap();
+        fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let mut env = HashMap::new();
+        env.insert(
+            "RELAYARR_STATE_DIR".into(),
+            dir.path().to_string_lossy().to_string(),
+        );
+        env.insert(
+            "RELAYARR_ADMIN_KEY_FILE".into(),
+            key_path.to_string_lossy().to_string(),
+        );
+        let state = Arc::new(GatewayState::new(env).expect("gateway init"));
+        let app = build_admin_router(Arc::clone(&state));
+
+        let fake_hash = hash_password("new-password-123");
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/admin/api/settings")
+                    .header("X-Relayarr-Admin-Key", &admin_key)
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({ "admin": { "password_hash": fake_hash } }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let snap = state.current().runtime.settings_store.snapshot();
+        assert_eq!(
+            snap["admin"]
+                .get("password_hash")
+                .and_then(|v| v.as_str())
+                .unwrap_or(""),
+            ""
+        );
     }
 }
