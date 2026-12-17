@@ -2199,3 +2199,226 @@ fn test_broken_caller_key_and_smtp_files_fail_startup() {
         "{err}"
     );
 }
+
+#[tokio::test]
+async fn test_seerr_servers_override_requires_key_and_valid_url() {
+    use std::sync::Mutex;
+
+    fn mock_seerr_router(seen_keys: Arc<Mutex<Vec<String>>>) -> Router {
+        let k1 = Arc::clone(&seen_keys);
+        let k2 = Arc::clone(&seen_keys);
+        let k3 = seen_keys;
+        Router::new()
+            .route(
+                "/api/v1/settings/radarr",
+                get(move |headers: axum::http::HeaderMap| {
+                    let k = Arc::clone(&k1);
+                    async move {
+                        let key = headers
+                            .get("x-api-key")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("")
+                            .to_string();
+                        k.lock().unwrap().push(key);
+                        Json(json!([]))
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/settings/sonarr",
+                get(move |headers: axum::http::HeaderMap| {
+                    let k = Arc::clone(&k2);
+                    async move {
+                        let key = headers
+                            .get("x-api-key")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("")
+                            .to_string();
+                        k.lock().unwrap().push(key);
+                        Json(json!([]))
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/settings/tautulli",
+                get(move |headers: axum::http::HeaderMap| {
+                    let k = Arc::clone(&k3);
+                    async move {
+                        let key = headers
+                            .get("x-api-key")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("")
+                            .to_string();
+                        k.lock().unwrap().push(key);
+                        Json(json!({}))
+                    }
+                }),
+            )
+    }
+
+    let saved_keys = Arc::new(Mutex::new(Vec::<String>::new()));
+    let saved_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let saved_addr = saved_listener.local_addr().unwrap();
+    let saved_router = mock_seerr_router(Arc::clone(&saved_keys));
+    tokio::spawn(async move {
+        let _ = axum::serve(saved_listener, saved_router).await;
+    });
+    let saved_url = format!("http://{saved_addr}");
+
+    let other_keys = Arc::new(Mutex::new(Vec::<String>::new()));
+    let other_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let other_addr = other_listener.local_addr().unwrap();
+    let other_router = mock_seerr_router(Arc::clone(&other_keys));
+    tokio::spawn(async move {
+        let _ = axum::serve(other_listener, other_router).await;
+    });
+    let other_url = format!("http://{other_addr}");
+
+    let dir = TempDir::new().unwrap();
+    let (env, admin_key) = admin_only_env(&dir, None);
+    let state = Arc::new(GatewayState::new(env).expect("admin gateway"));
+    let app = build_admin_router(state);
+
+    let saved_key = "s".repeat(32);
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/admin/api/settings")
+                .header("X-Relayarr-Admin-Key", &admin_key)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "app": { "url": format!("http://{saved_addr}") },
+                        "seerr": { "url": saved_url, "api_key": saved_key }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK, "{}", read_json(resp).await);
+
+    // Different URL without api_key (or blank api_key) must never receive the saved key.
+    for payload in [
+        json!({ "url": other_url }),
+        json!({ "url": other_url, "api_key": "   " }),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/admin/api/seerr/servers")
+                    .header("X-Relayarr-Admin-Key", &admin_key)
+                    .header("content-type", "application/json")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let body = read_json(resp).await;
+        assert_eq!(
+            body["error"],
+            json!("API key required when testing a different URL")
+        );
+    }
+    assert!(other_keys.lock().unwrap().is_empty());
+
+    // Different URL with an explicit api_key succeeds and sends only the supplied key.
+    let override_key = "o".repeat(32);
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/admin/api/seerr/servers")
+                .header("X-Relayarr-Admin-Key", &admin_key)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "url": other_url, "api_key": override_key }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    {
+        let seen = other_keys.lock().unwrap();
+        assert_eq!(seen.len(), 3);
+        assert!(seen.iter().all(|k| k == &override_key));
+    }
+
+    // Same saved URL (even with trailing slash) without api_key still reuses the saved key.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/admin/api/seerr/servers")
+                .header("X-Relayarr-Admin-Key", &admin_key)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "url": format!("{saved_url}/") }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    {
+        let seen = saved_keys.lock().unwrap();
+        assert_eq!(seen.len(), 3);
+        assert!(seen.iter().all(|k| k == &saved_key));
+    }
+
+    // Invalid URLs are rejected before making any outbound call.
+    let bad_urls = [
+        format!("ftp://{other_addr}"),
+        format!("http://u:p@{other_addr}"),
+        format!("{other_url}?x=1"),
+    ];
+    for bad_url in &bad_urls {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/admin/api/seerr/servers")
+                    .header("X-Relayarr-Admin-Key", &admin_key)
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({ "url": bad_url, "api_key": override_key }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "url {bad_url}");
+    }
+
+    // Malformed, non-object, duplicate-key, or oversized JSON is rejected instead of falling back.
+    let oversized = format!(r#"{{"url":"{}"}}"#, "a".repeat(5000));
+    let dup_keys = format!(r#"{{"url":"{saved_url}","url":"{other_url}"}}"#);
+    for bad_body in ["{not-json", "[]", dup_keys.as_str(), oversized.as_str()] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/admin/api/seerr/servers")
+                    .header("X-Relayarr-Admin-Key", &admin_key)
+                    .header("content-type", "application/json")
+                    .body(Body::from(bad_body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "body {bad_body}");
+        let body = read_json(resp).await;
+        assert_eq!(body["error"], json!("invalid json"));
+    }
+}
