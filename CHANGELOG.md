@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Per-service caller keys.** Rolling a key on a Seerr service row generates a new random key for that service only and writes it onto the matching Seerr server. A shared key is no longer labeled as Tautulli.
+
 ## v0.2.11
 
 - **Status rows.** Settings → Status service headers highlight on hover again. Expanded check lines are unchanged.

@@ -6,6 +6,7 @@ import {
   Copy,
   Eye,
   EyeOff,
+  KeyRound,
   Loader2,
   PlugZap,
   RefreshCw,
@@ -15,6 +16,14 @@ import {
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -61,6 +70,7 @@ export function SeerrSection({ view, onSaved }: { view: any; onSaved: () => void
   const [revealed, setRevealed] = useState<Record<string, string>>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string>("");
+  const [rollFor, setRollFor] = useState<string>("");
 
   useEffect(() => {
     setUrl(saved.url || "");
@@ -129,6 +139,28 @@ export function SeerrSection({ view, onSaved }: { view: any; onSaved: () => void
       } else {
         toast.error(`Seerr test failed (status ${r.status || r.error || "error"})`);
       }
+    } catch (e) {
+      toast.error(String(e));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function rollKey() {
+    const service = rollFor;
+    if (!service) return;
+    setBusy("roll");
+    try {
+      const r = await api.seerrRollKey(service);
+      setRevealed((prev) => ({ ...prev, [service]: "" }));
+      setRollFor("");
+      if (r.seerr === "updated" || r.seerr === "unchanged") {
+        toast.success(`${service} caller key rolled and saved in Seerr`);
+      } else {
+        toast.success(`${service} caller key rolled. Auto-configure to add it in Seerr.`);
+      }
+      onSaved();
+      loadServers();
     } catch (e) {
       toast.error(String(e));
     } finally {
@@ -334,7 +366,8 @@ export function SeerrSection({ view, onSaved }: { view: any; onSaved: () => void
             <div className="divide-y overflow-hidden rounded-lg border">
               {rowStates.map(({ svc, data, entries, isTautulli, matched, matchedDefault, allGood, repairable, canConfigure, backendReady }) => {
                 const proxyUrl = proxyBase ? `${proxyBase}${svc.mount}` : "";
-                const keyService = sharedSet ? "shared" : svc.id;
+                const ownKey = !!view?.services?.[svc.id]?.caller_key?.override_set;
+                const keyService = svc.id;
                 const shownKey = revealed[svc.id] || "";
                 const isOpen = expanded[svc.id] ?? !reachable;
                 const urlCopyId = `url:${svc.id}`;
@@ -465,7 +498,7 @@ export function SeerrSection({ view, onSaved }: { view: any; onSaved: () => void
 
                         <div className="min-w-0 space-y-1">
                           <span className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-                            {sharedSet ? "Shared Seerr key" : `${svc.label} caller key`}
+                            {ownKey ? `${svc.label} caller key` : sharedSet ? "Shared Seerr key" : `${svc.label} caller key`}
                           </span>
                           <div className="flex items-center gap-1.5 rounded-md border bg-background px-2.5 py-1.5">
                             <span className={cn("min-w-0 flex-1 truncate font-mono text-xs", !shownKey && "tracking-widest text-muted-foreground")}>
@@ -489,6 +522,16 @@ export function SeerrSection({ view, onSaved }: { view: any; onSaved: () => void
                             >
                               {copiedId === keyCopyId ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
                             </Button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-xs"
+                              aria-label={`Roll ${svc.label} key`}
+                              disabled={!backendReady || busy === "roll"}
+                              onClick={() => setRollFor(svc.id)}
+                            >
+                              <KeyRound className="size-3.5" />
+                            </Button>
                           </div>
                         </div>
                         </div>
@@ -501,6 +544,25 @@ export function SeerrSection({ view, onSaved }: { view: any; onSaved: () => void
           )}
         </CardContent>
       </Card>
+      <Dialog open={!!rollFor} onOpenChange={(open) => { if (!open && busy !== "roll") setRollFor(""); }}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Roll {SERVICE_ROWS.find((s) => s.id === rollFor)?.label || "this"} caller key?</DialogTitle>
+            <DialogDescription>
+              Relayarr generates a new random key and writes it to the matching Seerr server. The current key stops working when this finishes.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={busy === "roll"} onClick={() => setRollFor("")}>
+              Cancel
+            </Button>
+            <Button type="button" disabled={busy === "roll"} onClick={rollKey}>
+              {busy === "roll" ? <Loader2 className="size-3.5 animate-spin" /> : <KeyRound className="size-3.5" />}
+              Roll key
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
