@@ -1,8 +1,9 @@
 //! Gateway configuration loading, credential isolation, and atomic ArcSwap live hot-reload.
 
 use std::collections::{HashMap, HashSet};
-use std::fs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -452,9 +453,7 @@ pub fn load_gateway_runtime(
             return Ok(k);
         }
         if let Some(kf) = env_nonempty(env, env_file) {
-            if let Ok((val, _)) = load_secret_file(kf) {
-                return Ok(val);
-            }
+            return Ok(load_secret_file(kf)?.0);
         }
         if !shared_seerr.is_empty() {
             return Ok(shared_seerr.clone());
@@ -704,7 +703,15 @@ pub fn load_gateway_runtime(
                         let _ = fs::create_dir_all(parent);
                         let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
                     }
-                    if fs::write(&sess_path, format!("{raw}\n")).is_ok() {
+                    if let Ok(mut file) = OpenOptions::new()
+                        .write(true)
+                        .create(true)
+                        .truncate(true)
+                        .mode(0o600)
+                        .open(&sess_path)
+                    {
+                        let _ = file.write_all(format!("{raw}\n").as_bytes());
+                        let _ = file.sync_all();
                         let _ = fs::set_permissions(&sess_path, fs::Permissions::from_mode(0o600));
                     }
                     raw.into_bytes()
@@ -834,9 +841,7 @@ pub fn load_gateway_runtime(
             }
         } else {
             let smtp_pw = if let Some(pf) = env_nonempty(env, "RELAYARR_SMTP_PASSWORD_FILE") {
-                fs::read_to_string(pf)
-                    .map(|s| s.trim().to_string())
-                    .unwrap_or_default()
+                load_secret_file(pf)?.0
             } else {
                 env.get("RELAYARR_SMTP_PASSWORD")
                     .cloned()

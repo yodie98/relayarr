@@ -202,7 +202,7 @@ export function SetupCheckPanel({ onJump }: { onJump?: (section: string) => void
                       variant="ghost"
                       aria-expanded={expanded}
                       onClick={() => setOpen((o) => ({ ...o, [def.id]: !o[def.id] }))}
-                      className="h-auto min-w-0 flex-1 justify-start gap-3 px-4 py-3 whitespace-normal hover:bg-transparent dark:hover:bg-transparent aria-expanded:bg-transparent"
+                      className="h-auto min-w-0 flex-1 justify-start gap-3 px-4 py-3 whitespace-normal hover:bg-muted/50 aria-expanded:bg-transparent aria-expanded:hover:bg-muted/50"
                     >
                       {def.isBrand ? (
                         <RelayarrLogo className="size-5" />

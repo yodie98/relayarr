@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Status rows.** Settings → Status service headers highlight on hover again. Expanded check lines are unchanged.
+- **Read-only connection tests.** A read-only API key can test a saved Radarr, Sonarr, Tautulli, or Seerr target. A URL or API key in that request is rejected, and Relayarr does not call it.
+- **Secret files.** A broken caller-key file or SMTP password file fails startup. Those files, settings, and the session secret are created mode `0600` before they are written.
+- **Upstream JSON.** A Radarr or Sonarr response with a missing id or a non-object body returns an error. It does not panic the request.
+
 - **Blocked request detail.** A rejected call records the original path, the service mount, the client address, the host, the user agent, and whether the API key was missing, duplicated, unrecognized, or meant for a different service. The activity card shows that instead of repeating “bad or missing API key” with an unknown caller. The API key itself is not stored.
 
 ## v0.2.10

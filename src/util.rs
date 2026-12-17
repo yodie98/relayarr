@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::IpAddr;
 use std::net::ToSocketAddrs;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -255,14 +255,29 @@ pub fn atomic_write_0600(path: &Path, content: &str, write_bak: bool) -> std::io
         let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
     }
     let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, content)?;
+    {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        file.write_all(content.as_bytes())?;
+        file.sync_all()?;
+    }
     let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
     fs::rename(&tmp, path)?;
     if write_bak {
         let bak = path.with_extension("json.bak");
-        if fs::copy(path, &bak).is_ok() {
-            let _ = fs::set_permissions(&bak, fs::Permissions::from_mode(0o600));
-        }
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&bak)?;
+        file.write_all(content.as_bytes())?;
+        file.sync_all()?;
+        let _ = fs::set_permissions(&bak, fs::Permissions::from_mode(0o600));
     }
     Ok(())
 }
@@ -509,6 +524,17 @@ mod tests {
 
         // HTTPS allowed for any valid host
         assert!(validate_service_url("radarr", "https://radarr.example.com/api/v3").is_ok());
+    }
+
+    #[test]
+    fn atomic_write_creates_secret_mode_before_rename() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("settings.json");
+        atomic_write_0600(&path, "{\"ok\":true}\n", true).unwrap();
+        let mode = fs::metadata(&path).unwrap().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let bak = path.with_extension("json.bak");
+        assert_eq!(fs::metadata(&bak).unwrap().mode() & 0o777, 0o600);
     }
 
     #[test]
