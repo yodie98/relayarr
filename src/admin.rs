@@ -16,7 +16,7 @@ use axum::routing::{any, delete, get, post, put};
 use axum::{Json, Router};
 use regex::Regex;
 use rusqlite::{Connection, OpenFlags};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use url::Url;
 use uuid::Uuid;
 
@@ -24,21 +24,21 @@ use crate::actions::{catalog_for, public_view_in, should_notify_denied_in};
 use crate::api_keys::ApiKeyRecord;
 use crate::audit::{AuditMeta, AuditQuery, MAX_AUDIT_OFFSET};
 use crate::auth::{
-    derive_session_secret, hash_password, make_session_token, resolve_principal,
-    revoke_session_token, trust_proxy_headers, verify_password, AdminConfig, COOKIE_NAME,
-    LOGIN_WINDOW_SECS, SESSION_TTL,
+    AdminConfig, COOKIE_NAME, LOGIN_WINDOW_SECS, SESSION_TTL, derive_session_secret, hash_password,
+    make_session_token, resolve_principal, revoke_session_token, trust_proxy_headers,
+    verify_password,
 };
-use crate::mcp::{handle_rpc, McpClient};
-use crate::metadata::{build_http_client, MetadataClassifier};
+use crate::mcp::{McpClient, handle_rpc};
+use crate::metadata::{MetadataClassifier, build_http_client};
 use crate::policy::load_policy;
 use crate::rules::{evaluate, radarr_context, sonarr_context, validate_rule, validate_rules};
 use crate::runtime::{ActiveGateway, GatewayRuntime, GatewayState};
-use crate::seerr_admin::{match_seerr_request, SeerrAdminClient};
+use crate::seerr_admin::{SeerrAdminClient, match_seerr_request};
 use crate::util::{
     as_pos_i64, as_strict_i64, build_service_http_client, fingerprint, now_secs, sha256_hex,
     validate_app_url, validate_service_url,
 };
-use crate::version::{get_revision, VERSION};
+use crate::version::{VERSION, get_revision};
 
 // ---------------- helpers ----------------
 
@@ -77,9 +77,8 @@ fn is_secure_request(headers: &HeaderMap, uri: &Uri) -> bool {
 }
 
 fn set_session_cookie(token: &str, secure: bool) -> HeaderValue {
-    let mut s = format!(
-        "{COOKIE_NAME}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={SESSION_TTL}"
-    );
+    let mut s =
+        format!("{COOKIE_NAME}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={SESSION_TTL}");
     if secure {
         s.push_str("; Secure");
     }
@@ -129,14 +128,23 @@ pub fn route_template(path: &str) -> String {
     format!("/{}", mapped.join("/"))
 }
 
-pub fn extract_arr_target(path: &str, reason: &str) -> (Option<&'static str>, Option<&'static str>, Option<i64>) {
+pub fn extract_arr_target(
+    path: &str,
+    reason: &str,
+) -> (Option<&'static str>, Option<&'static str>, Option<i64>) {
     for text in [path, reason] {
-        if let Some(c) = re_movie_path().captures(text).or_else(|| re_movie_hash().captures(text)) {
+        if let Some(c) = re_movie_path()
+            .captures(text)
+            .or_else(|| re_movie_hash().captures(text))
+        {
             if let Ok(id) = c[1].parse::<i64>() {
                 return (Some("radarr"), Some("movie"), Some(id));
             }
         }
-        if let Some(c) = re_series_path().captures(text).or_else(|| re_series_hash().captures(text)) {
+        if let Some(c) = re_series_path()
+            .captures(text)
+            .or_else(|| re_series_hash().captures(text))
+        {
             if let Ok(id) = c[1].parse::<i64>() {
                 return (Some("sonarr"), Some("series"), Some(id));
             }
@@ -177,12 +185,18 @@ async fn require_auth(
 fn presented_key_record(headers: &HeaderMap, cfg: &AdminConfig) -> Option<ApiKeyRecord> {
     let store = cfg.api_key_store.as_ref()?;
     let mut candidates = Vec::new();
-    if let Some(p) = headers.get("x-relayarr-admin-key").and_then(|v| v.to_str().ok()) {
+    if let Some(p) = headers
+        .get("x-relayarr-admin-key")
+        .and_then(|v| v.to_str().ok())
+    {
         if !p.is_empty() {
             candidates.push(p.to_string());
         }
     }
-    if let Some(auth) = headers.get(http::header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
+    if let Some(auth) = headers
+        .get(http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    {
         if auth.len() > 7 && auth[..7].eq_ignore_ascii_case("bearer ") {
             candidates.push(auth[7..].trim().to_string());
         }
@@ -244,7 +258,11 @@ async fn audit_middleware(
     }
 
     if path.starts_with("/admin/api") {
-        let caller = if label != "unknown" { label } else { "admin".to_string() };
+        let caller = if label != "unknown" {
+            label
+        } else {
+            "admin".to_string()
+        };
         audit.record(
             "admin-denied",
             &route_template(&path),
@@ -258,7 +276,11 @@ async fn audit_middleware(
         return resp;
     }
 
-    let kind = if status == 401 { "auth-failed" } else { "denied" };
+    let kind = if status == 401 {
+        "auth-failed"
+    } else {
+        "denied"
+    };
     let (_, target_kind, target_id) = extract_arr_target(&path, "");
     let reason = if kind == "auth-failed" {
         if let (Some(tk), Some(tid)) = (target_kind, target_id) {
@@ -291,7 +313,12 @@ async fn audit_middleware(
             .find(|(k, _)| k == "cmd")
             .map(|(_, v)| v.into_owned())
             .unwrap_or_default();
-        should_notify_denied_in(&rt.settings_store.actions_snapshot(), &path, &method, &q_cmd)
+        should_notify_denied_in(
+            &rt.settings_store.actions_snapshot(),
+            &path,
+            &method,
+            &q_cmd,
+        )
     } else {
         true
     };
@@ -360,7 +387,10 @@ async fn handle_tautulli(
     let active = state.current();
     match &active.tautulli {
         Some(adapter) => adapter.handle(method, uri, headers, body).await,
-        None => json_err(StatusCode::SERVICE_UNAVAILABLE, "Tautulli is not configured"),
+        None => json_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Tautulli is not configured",
+        ),
     }
 }
 
@@ -447,8 +477,10 @@ async fn ep_auth_setup(
         );
     }
     let mut resp = Json(json!({ "ok": true, "principal": "admin" })).into_response();
-    resp.headers_mut()
-        .insert(http::header::SET_COOKIE, set_session_cookie(&token, is_secure_request(&headers, &uri)));
+    resp.headers_mut().insert(
+        http::header::SET_COOKIE,
+        set_session_cookie(&token, is_secure_request(&headers, &uri)),
+    );
     resp
 }
 
@@ -470,7 +502,11 @@ async fn ep_login(
     }
     let password = serde_json::from_slice::<Value>(&body)
         .ok()
-        .and_then(|v| v.get("password").and_then(|p| p.as_str()).map(str::to_string))
+        .and_then(|v| {
+            v.get("password")
+                .and_then(|p| p.as_str())
+                .map(str::to_string)
+        })
         .unwrap_or_default();
 
     let peer_addr = extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
@@ -518,8 +554,10 @@ async fn ep_login(
         );
     }
     let mut resp = Json(json!({ "ok": true, "principal": "admin" })).into_response();
-    resp.headers_mut()
-        .insert(http::header::SET_COOKIE, set_session_cookie(&token, is_secure_request(&headers, &uri)));
+    resp.headers_mut().insert(
+        http::header::SET_COOKIE,
+        set_session_cookie(&token, is_secure_request(&headers, &uri)),
+    );
     resp
 }
 
@@ -568,7 +606,11 @@ async fn ep_api_key_create(
         return json_err(StatusCode::NOT_FOUND, "api keys not available");
     };
     let val = serde_json::from_slice::<Value>(&body).unwrap_or_else(|_| json!({}));
-    let name = val.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let name = val
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
     let access = val.get("access").and_then(|v| v.as_str()).unwrap_or("full");
     if name.is_empty() || !matches!(access, "full" | "read") {
         return json_err(
@@ -637,7 +679,10 @@ async fn ep_api_key_revoke(
             Json(json!({ "ok": true })).into_response()
         }
         Ok(false) => json_err(StatusCode::NOT_FOUND, "api key not found"),
-        Err(_) => json_err(StatusCode::INTERNAL_SERVER_ERROR, "failed to revoke api key"),
+        Err(_) => json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "failed to revoke api key",
+        ),
     }
 }
 
@@ -681,7 +726,10 @@ async fn ep_api_key_rotate(
             .into_response()
         }
         Ok(None) => json_err(StatusCode::NOT_FOUND, "api key not found"),
-        Err(_) => json_err(StatusCode::INTERNAL_SERVER_ERROR, "failed to rotate api key"),
+        Err(_) => json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "failed to rotate api key",
+        ),
     }
 }
 
@@ -700,7 +748,10 @@ async fn ep_api_key_current(
         return json_err(StatusCode::NOT_FOUND, "api keys not available");
     }
     let Some(rec) = presented_key_record(&headers, &cfg) else {
-        return json_err(StatusCode::FORBIDDEN, "current credential is not an API key");
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "current credential is not an API key",
+        );
     };
     let fp: String = rec.key_hash.chars().take(16).collect();
     Json(json!({
@@ -731,7 +782,10 @@ async fn ep_api_key_rotate_current(
         return json_err(StatusCode::NOT_FOUND, "api keys not available");
     };
     let val = serde_json::from_slice::<Value>(&body).unwrap_or_else(|_| json!({}));
-    let named = val.get("key").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+    let named = val
+        .get("key")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
     let presented_rec = presented_key_record(&headers, &cfg);
     let mut target: Option<ApiKeyRecord> = None;
     if let Some(nk) = named {
@@ -760,7 +814,10 @@ async fn ep_api_key_rotate_current(
         target = presented_rec;
     }
     let Some(t) = target else {
-        return json_err(StatusCode::FORBIDDEN, "current credential is not an API key");
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "current credential is not an API key",
+        );
     };
     match store.rotate(&t.id) {
         Ok(Some((rec, plaintext))) => {
@@ -787,7 +844,10 @@ async fn ep_api_key_rotate_current(
             .into_response()
         }
         Ok(None) => json_err(StatusCode::NOT_FOUND, "api key not found"),
-        Err(_) => json_err(StatusCode::INTERNAL_SERVER_ERROR, "failed to rotate api key"),
+        Err(_) => json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "failed to rotate api key",
+        ),
     }
 }
 
@@ -807,7 +867,11 @@ async fn ep_apikey_verify(
         return json_err(StatusCode::NOT_FOUND, "api keys not available");
     };
     let val = serde_json::from_slice::<Value>(&body).unwrap_or_else(|_| json!({}));
-    let Some(presented) = val.get("key").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+    let Some(presented) = val
+        .get("key")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    else {
         return Json(json!({ "valid": false })).into_response();
     };
     let Some(rec) = store.find_by_hash(&sha256_hex(presented)) else {
@@ -835,9 +899,15 @@ fn db_counts(rt: &GatewayRuntime) -> Value {
     let mut sonarr_ops = Map::new();
     let mut sonarr_open_ops: Option<i64> = None;
     if let Some(ref scfg) = rt.sonarr {
-        if let Ok(con) = Connection::open_with_flags(&scfg.state_path, OpenFlags::SQLITE_OPEN_READ_ONLY) {
-            if let Ok(mut stmt) = con.prepare("SELECT state, count(*) FROM operations GROUP BY state") {
-                if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) {
+        if let Ok(con) =
+            Connection::open_with_flags(&scfg.state_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        {
+            if let Ok(mut stmt) =
+                con.prepare("SELECT state, count(*) FROM operations GROUP BY state")
+            {
+                if let Ok(rows) =
+                    stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+                {
                     for (st, cnt) in rows.flatten() {
                         if st == "started" {
                             sonarr_open_ops = Some(cnt);
@@ -854,9 +924,15 @@ fn db_counts(rt: &GatewayRuntime) -> Value {
     let mut radarr_ops = Map::new();
     let mut radarr_open_ops: Option<i64> = None;
     if let Some(ref rcfg) = rt.radarr {
-        if let Ok(con) = Connection::open_with_flags(&rcfg.state_path, OpenFlags::SQLITE_OPEN_READ_ONLY) {
-            if let Ok(mut stmt) = con.prepare("SELECT state, count(*) FROM operations GROUP BY state") {
-                if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) {
+        if let Ok(con) =
+            Connection::open_with_flags(&rcfg.state_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        {
+            if let Ok(mut stmt) =
+                con.prepare("SELECT state, count(*) FROM operations GROUP BY state")
+            {
+                if let Ok(rows) =
+                    stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+                {
                     for (st, cnt) in rows.flatten() {
                         if st == "started" {
                             radarr_open_ops = Some(cnt);
@@ -911,8 +987,16 @@ async fn ep_journal_list(
             })
             .collect()
     };
-    let radarr = rt.radarr.as_ref().map(|c| collect(&c.state_path)).unwrap_or_default();
-    let sonarr = rt.sonarr.as_ref().map(|c| collect(&c.state_path)).unwrap_or_default();
+    let radarr = rt
+        .radarr
+        .as_ref()
+        .map(|c| collect(&c.state_path))
+        .unwrap_or_default();
+    let sonarr = rt
+        .sonarr
+        .as_ref()
+        .map(|c| collect(&c.state_path))
+        .unwrap_or_default();
     Json(json!({ "radarr": radarr, "sonarr": sonarr })).into_response()
 }
 
@@ -975,11 +1059,10 @@ async fn ep_status(
         Err(r) => return r,
     };
     let rules_count = rt.rules_store.all().map(|r| r.len()).unwrap_or(0);
-    let activity_7d = rt
-        .audit
-        .as_ref()
-        .map(|a| a.summary(7))
-        .unwrap_or_else(|| json!({"days": 7, "total": 0, "upgraded": 0, "kept": 0, "blocked": 0}));
+    let activity_7d =
+        rt.audit.as_ref().map(|a| a.summary(7)).unwrap_or_else(
+            || json!({"days": 7, "total": 0, "upgraded": 0, "kept": 0, "blocked": 0}),
+        );
     let counts = db_counts(rt);
     Json(json!({
         "principal": principal,
@@ -1020,7 +1103,10 @@ fn readiness_issues(rt: &GatewayRuntime) -> Vec<String> {
         issues.push("rules: primary rules.json unreadable or corrupt (serving backup)".to_string());
     }
     if rt.settings_store.load_error {
-        issues.push("settings: settings.json unreadable or corrupt (running on backup/defaults)".to_string());
+        issues.push(
+            "settings: settings.json unreadable or corrupt (running on backup/defaults)"
+                .to_string(),
+        );
     }
     for (svc, path) in [
         ("radarr", rt.radarr.as_ref().map(|c| &c.state_path)),
@@ -1029,7 +1115,9 @@ fn readiness_issues(rt: &GatewayRuntime) -> Vec<String> {
         if let Some(p) = path {
             let stuck = count_started_ops(p);
             if stuck > 0 {
-                issues.push(format!("{svc} journal has {stuck} stuck started operation(s)"));
+                issues.push(format!(
+                    "{svc} journal has {stuck} stuck started operation(s)"
+                ));
             }
         }
     }
@@ -1277,14 +1365,21 @@ async fn ep_setup_check(
         .collect();
     if s_conf {
         let client = build_http_client(8.0);
-        let r_status = client.get(format!("{s_url}/api/v1/status")).send().await.ok();
+        let r_status = client
+            .get(format!("{s_url}/api/v1/status"))
+            .send()
+            .await
+            .ok();
         let st_online = r_status.as_ref().map(|r| r.status().as_u16());
         let seerr_ver = if let Some(r) = r_status {
             if r.status().as_u16() == 200 {
-                r.json::<Value>()
-                    .await
-                    .ok()
-                    .and_then(|j| j.get("version").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
+                r.json::<Value>().await.ok().and_then(|j| {
+                    j.get("version")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                })
             } else {
                 None
             }
@@ -1316,7 +1411,18 @@ async fn ep_setup_check(
             "group": "seerr",
             "section": "seerr",
         }));
-        checks.extend(seerr_enrollment_checks(rt, &headers, &uri, &s_url, &s_key, st_auth == Some(200), &eligible).await);
+        checks.extend(
+            seerr_enrollment_checks(
+                rt,
+                &headers,
+                &uri,
+                &s_url,
+                &s_key,
+                st_auth == Some(200),
+                &eligible,
+            )
+            .await,
+        );
     } else {
         checks.push(json!({
             "name": "seerr backend online",
@@ -1333,7 +1439,11 @@ async fn ep_setup_check(
             "section": "seerr",
         }));
         for svc in &eligible {
-            checks.push(seerr_enrollment_row(svc, false, "Set the Seerr URL and API key first"));
+            checks.push(seerr_enrollment_row(
+                svc,
+                false,
+                "Set the Seerr URL and API key first",
+            ));
         }
     }
 
@@ -1652,7 +1762,11 @@ async fn fetch_profile_names(active: &ActiveGateway, service: &str) -> HashMap<i
     HashMap::new()
 }
 
-async fn fetch_arr_ext_profile_id(active: &ActiveGateway, service: &str, ext_id: i64) -> Option<i64> {
+async fn fetch_arr_ext_profile_id(
+    active: &ActiveGateway,
+    service: &str,
+    ext_id: i64,
+) -> Option<i64> {
     let key = (service.to_string(), ext_id);
     let now = now_secs();
     {
@@ -1666,11 +1780,21 @@ async fn fetch_arr_ext_profile_id(active: &ActiveGateway, service: &str, ext_id:
     let (base_url, api_key, ep, qk) = match service {
         "radarr" => {
             let r = active.runtime.radarr.as_ref()?;
-            (r.upstream_url.as_str(), r.backend_key.as_str(), "movie", "tmdbId")
+            (
+                r.upstream_url.as_str(),
+                r.backend_key.as_str(),
+                "movie",
+                "tmdbId",
+            )
         }
         "sonarr" => {
             let s = active.runtime.sonarr.as_ref()?;
-            (s.upstream_url.as_str(), s.backend_key.as_str(), "series", "tvdbId")
+            (
+                s.upstream_url.as_str(),
+                s.backend_key.as_str(),
+                "series",
+                "tvdbId",
+            )
         }
         _ => return None,
     };
@@ -1719,7 +1843,9 @@ async fn enrich_audit_events(active: &ActiveGateway, events: &mut [Value]) {
     let mut arr_targets: Vec<(usize, String, i64)> = Vec::new();
     for (idx, e) in events.iter().enumerate() {
         if e.get("tmdb_id").and_then(|v| v.as_i64()).is_some()
-            && e.get("title").and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty())
+            && e.get("title")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.is_empty())
         {
             continue;
         }
@@ -1739,7 +1865,10 @@ async fn enrich_audit_events(active: &ActiveGateway, events: &mut [Value]) {
         }
     }
     if !arr_targets.is_empty() {
-        let unique: HashSet<(String, i64)> = arr_targets.iter().map(|(_, s, i)| (s.clone(), *i)).collect();
+        let unique: HashSet<(String, i64)> = arr_targets
+            .iter()
+            .map(|(_, s, i)| (s.clone(), *i))
+            .collect();
         let mut fetched = HashMap::new();
         for (s, i) in unique {
             if let Some(info) = fetch_arr_item(active, &s, i).await {
@@ -1749,8 +1878,16 @@ async fn enrich_audit_events(active: &ActiveGateway, events: &mut [Value]) {
         for (idx, s, i) in arr_targets {
             if let Some(info) = fetched.get(&(s, i)) {
                 if let Some(obj) = events[idx].as_object_mut() {
-                    if let Some(t) = info.get("title").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
-                        if obj.get("title").and_then(|v| v.as_str()).is_none_or(|s| s.is_empty()) {
+                    if let Some(t) = info
+                        .get("title")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                    {
+                        if obj
+                            .get("title")
+                            .and_then(|v| v.as_str())
+                            .is_none_or(|s| s.is_empty())
+                        {
                             obj.insert("title".into(), Value::String(t.to_string()));
                         }
                     }
@@ -1816,7 +1953,10 @@ async fn enrich_audit_events(active: &ActiveGateway, events: &mut [Value]) {
                         if let Some(rid) = req.get("id") {
                             obj.insert("seerr_request_id".into(), rid.clone());
                         }
-                        obj.insert("seerr_url".into(), Value::String(format!("{s_url}/requests")));
+                        obj.insert(
+                            "seerr_url".into(),
+                            Value::String(format!("{s_url}/requests")),
+                        );
                         if let Some(uid) = by.and_then(|b| as_strict_i64(b.get("id"))) {
                             obj.insert(
                                 "seerr_user_url".into(),
@@ -1874,7 +2014,10 @@ async fn enrich_audit_events(active: &ActiveGateway, events: &mut [Value]) {
             extract_arr_target(route, reason).0
         };
         if let Some(s) = svc {
-            needed.insert(((if s == "sonarr" { "tv" } else { "movie" }).to_string(), tid));
+            needed.insert((
+                (if s == "sonarr" { "tv" } else { "movie" }).to_string(),
+                tid,
+            ));
         }
     }
     if !needed.is_empty() {
@@ -1887,9 +2030,21 @@ async fn enrich_audit_events(active: &ActiveGateway, events: &mut [Value]) {
             let Some(tid) = e.get("tmdb_id").and_then(|v| v.as_i64()) else {
                 continue;
             };
-            let caller = e.get("caller").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let route = e.get("route").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let reason = e.get("reason").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let caller = e
+                .get("caller")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let route = e
+                .get("route")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let reason = e
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             let svc = if matches!(caller.as_str(), "radarr" | "sonarr") {
                 Some(caller.as_str())
             } else {
@@ -1900,7 +2055,11 @@ async fn enrich_audit_events(active: &ActiveGateway, events: &mut [Value]) {
                 if let Some((title, poster)) = details.get(&(mt.to_string(), tid)) {
                     if let Some(obj) = e.as_object_mut() {
                         if let Some(t) = title {
-                            if obj.get("title").and_then(|v| v.as_str()).is_none_or(|s| s.is_empty()) {
+                            if obj
+                                .get("title")
+                                .and_then(|v| v.as_str())
+                                .is_none_or(|s| s.is_empty())
+                            {
                                 obj.insert("title".into(), Value::String(t.clone()));
                             }
                         }
@@ -1924,7 +2083,10 @@ async fn enrich_audit_events(active: &ActiveGateway, events: &mut [Value]) {
         if !matches!(svc, "radarr" | "sonarr") {
             continue;
         }
-        let pa = e.get("profile_applied").and_then(|v| v.as_str()).unwrap_or("");
+        let pa = e
+            .get("profile_applied")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         if !pa.is_empty() && !pa.starts_with('#') {
             continue;
         }
@@ -1955,7 +2117,11 @@ async fn enrich_audit_events(active: &ActiveGateway, events: &mut [Value]) {
             if e.get("kind").and_then(|v| v.as_str()) != Some("success") {
                 continue;
             }
-            let svc = e.get("caller").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let svc = e
+                .get("caller")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             let Some(pmap) = pmaps.get(&svc) else {
                 continue;
             };
@@ -1967,10 +2133,11 @@ async fn enrich_audit_events(active: &ActiveGateway, events: &mut [Value]) {
             let pid = if let Some(rest) = pa.strip_prefix('#') {
                 rest.parse::<i64>().ok()
             } else if pa.is_empty() {
-                seerr_profile_ids
-                    .get(&idx)
-                    .copied()
-                    .or_else(|| ext_lookups.get(&idx).and_then(|k| ext_map.get(k).copied().flatten()))
+                seerr_profile_ids.get(&idx).copied().or_else(|| {
+                    ext_lookups
+                        .get(&idx)
+                        .and_then(|k| ext_map.get(k).copied().flatten())
+                })
             } else {
                 None
             };
@@ -1978,7 +2145,10 @@ async fn enrich_audit_events(active: &ActiveGateway, events: &mut [Value]) {
                 if let Some(name) = pmap.get(&id) {
                     if let Some(obj) = e.as_object_mut() {
                         obj.insert("profile_applied".into(), Value::String(name.clone()));
-                        let ps = obj.get("profile_submitted").and_then(|v| v.as_str()).unwrap_or("");
+                        let ps = obj
+                            .get("profile_submitted")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
                         if ps.is_empty() || ps.starts_with('#') {
                             obj.insert("profile_submitted".into(), Value::String(name.clone()));
                         }
@@ -2056,14 +2226,12 @@ async fn ep_notify_test(
         )
             .into_response();
     };
-    let channel = serde_json::from_slice::<Value>(&body)
-        .ok()
-        .and_then(|v| {
-            v.get("channel")
-                .and_then(|c| c.as_str())
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-        });
+    let channel = serde_json::from_slice::<Value>(&body).ok().and_then(|v| {
+        v.get("channel")
+            .and_then(|c| c.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    });
     let (ok, error) = notifier.send_test(channel.as_deref()).await;
     (
         if ok {
@@ -2076,7 +2244,10 @@ async fn ep_notify_test(
         .into_response()
 }
 
-async fn allowed_profiles(rt: &GatewayRuntime, service: &str) -> Result<Option<HashSet<i64>>, String> {
+async fn allowed_profiles(
+    rt: &GatewayRuntime,
+    service: &str,
+) -> Result<Option<HashSet<i64>>, String> {
     let (url, key) = if service == "sonarr" {
         let Some(s) = rt.sonarr.as_ref() else {
             return Ok(None);
@@ -2109,7 +2280,9 @@ async fn allowed_profiles(rt: &GatewayRuntime, service: &str) -> Result<Option<H
         return Err(format!("invalid {service} quality profiles response"));
     };
     Ok(Some(
-        arr.iter().filter_map(|p| as_strict_i64(p.get("id"))).collect(),
+        arr.iter()
+            .filter_map(|p| as_strict_i64(p.get("id")))
+            .collect(),
     ))
 }
 
@@ -2132,11 +2305,18 @@ async fn ep_profiles(
     if let Err(r) = require_auth(rt, &headers, &method).await {
         return r;
     }
-    let service = params.get("service").map(String::as_str).unwrap_or("radarr");
+    let service = params
+        .get("service")
+        .map(String::as_str)
+        .unwrap_or("radarr");
     let pair = if service == "sonarr" {
-        rt.sonarr.as_ref().map(|s| (&s.upstream_url, &s.backend_key))
+        rt.sonarr
+            .as_ref()
+            .map(|s| (&s.upstream_url, &s.backend_key))
     } else {
-        rt.radarr.as_ref().map(|r| (&r.upstream_url, &r.backend_key))
+        rt.radarr
+            .as_ref()
+            .map(|r| (&r.upstream_url, &r.backend_key))
     };
     let Some((url, key)) = pair else {
         return Json(json!({ "profiles": [], "partial": true })).into_response();
@@ -2180,9 +2360,13 @@ async fn ep_root_folders(
         return json_err(StatusCode::BAD_REQUEST, "service must be radarr or sonarr");
     }
     let pair = if service == "radarr" {
-        rt.radarr.as_ref().map(|r| (&r.upstream_url, &r.backend_key))
+        rt.radarr
+            .as_ref()
+            .map(|r| (&r.upstream_url, &r.backend_key))
     } else {
-        rt.sonarr.as_ref().map(|s| (&s.upstream_url, &s.backend_key))
+        rt.sonarr
+            .as_ref()
+            .map(|s| (&s.upstream_url, &s.backend_key))
     };
     let Some((url, key)) = pair else {
         return Json(json!({ "folders": [], "partial": true })).into_response();
@@ -2204,7 +2388,8 @@ async fn ep_root_folders(
                     .iter()
                     .filter_map(|p| {
                         let path = p.get("path")?.as_str()?;
-                        let accessible = p.get("accessible").and_then(|v| v.as_bool()) != Some(false);
+                        let accessible =
+                            p.get("accessible").and_then(|v| v.as_bool()) != Some(false);
                         let free = as_strict_i64(p.get("freeSpace"));
                         Some(json!({
                             "path": path,
@@ -2286,11 +2471,24 @@ async fn ep_rules_put(
     };
     let mut rules = match validate_rules(raw_rules, service, allowed.as_ref()) {
         Ok(r) => r,
-        Err(e) => return json_err(StatusCode::BAD_REQUEST, &e.chars().take(300).collect::<String>()),
+        Err(e) => {
+            return json_err(
+                StatusCode::BAD_REQUEST,
+                &e.chars().take(300).collect::<String>(),
+            );
+        }
     };
     for r in &mut rules {
-        if r.get("id").and_then(|v| v.as_str()).is_none_or(|s| s.is_empty()) {
-            let id: String = Uuid::new_v4().simple().to_string().chars().take(12).collect();
+        if r.get("id")
+            .and_then(|v| v.as_str())
+            .is_none_or(|s| s.is_empty())
+        {
+            let id: String = Uuid::new_v4()
+                .simple()
+                .to_string()
+                .chars()
+                .take(12)
+                .collect();
             r["id"] = Value::String(id);
         }
     }
@@ -2346,9 +2544,19 @@ async fn ep_rules_create(
     };
     let mut rule = match validate_rule(&val, service, allowed.as_ref()) {
         Ok(r) => r,
-        Err(e) => return json_err(StatusCode::BAD_REQUEST, &e.chars().take(300).collect::<String>()),
+        Err(e) => {
+            return json_err(
+                StatusCode::BAD_REQUEST,
+                &e.chars().take(300).collect::<String>(),
+            );
+        }
     };
-    let id: String = Uuid::new_v4().simple().to_string().chars().take(12).collect();
+    let id: String = Uuid::new_v4()
+        .simple()
+        .to_string()
+        .chars()
+        .take(12)
+        .collect();
     rule["id"] = Value::String(id);
     let mut svc_rules = match rt.rules_store.get(service) {
         Ok(r) => r,
@@ -2357,7 +2565,12 @@ async fn ep_rules_create(
     svc_rules.push(rule.clone());
     let validated = match validate_rules(&Value::Array(svc_rules), service, allowed.as_ref()) {
         Ok(v) => v,
-        Err(e) => return json_err(StatusCode::BAD_REQUEST, &e.chars().take(300).collect::<String>()),
+        Err(e) => {
+            return json_err(
+                StatusCode::BAD_REQUEST,
+                &e.chars().take(300).collect::<String>(),
+            );
+        }
     };
     let all = match rt.rules_store.all() {
         Ok(a) => a,
@@ -2384,7 +2597,11 @@ async fn ep_rules_create(
             AuditMeta::default(),
         );
     }
-    (StatusCode::CREATED, Json(json!({ "ok": true, "rule": rule }))).into_response()
+    (
+        StatusCode::CREATED,
+        Json(json!({ "ok": true, "rule": rule })),
+    )
+        .into_response()
 }
 
 async fn ep_rules_update(
@@ -2404,15 +2621,23 @@ async fn ep_rules_update(
         Ok(a) => a,
         Err(e) => return json_err(StatusCode::SERVICE_UNAVAILABLE, &e),
     };
-    let Some(existing) = all.iter().find(|r| r.get("id").and_then(|v| v.as_str()) == Some(&rule_id)) else {
+    let Some(existing) = all
+        .iter()
+        .find(|r| r.get("id").and_then(|v| v.as_str()) == Some(&rule_id))
+    else {
         return json_err(StatusCode::NOT_FOUND, "rule not found");
     };
-    let service = existing.get("service").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let service = existing
+        .get("service")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     let Ok(mut val) = serde_json::from_slice::<Value>(&body) else {
         return json_err(StatusCode::BAD_REQUEST, "invalid json");
     };
     if let Some(obj) = val.as_object_mut() {
-        obj.entry("service").or_insert_with(|| Value::String(service.clone()));
+        obj.entry("service")
+            .or_insert_with(|| Value::String(service.clone()));
     }
     if val.get("service").and_then(|v| v.as_str()) != Some(service.as_str()) {
         return json_err(
@@ -2427,7 +2652,12 @@ async fn ep_rules_update(
     };
     let mut updated = match validate_rule(&val, &service, allowed.as_ref()) {
         Ok(r) => r,
-        Err(e) => return json_err(StatusCode::BAD_REQUEST, &e.chars().take(300).collect::<String>()),
+        Err(e) => {
+            return json_err(
+                StatusCode::BAD_REQUEST,
+                &e.chars().take(300).collect::<String>(),
+            );
+        }
     };
     updated["id"] = Value::String(rule_id.clone());
     let next_svc: Vec<Value> = all
@@ -2442,7 +2672,10 @@ async fn ep_rules_update(
         })
         .collect();
     if let Err(e) = validate_rules(&Value::Array(next_svc), &service, None) {
-        return json_err(StatusCode::BAD_REQUEST, &e.chars().take(300).collect::<String>());
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            &e.chars().take(300).collect::<String>(),
+        );
     }
     let next_all: Vec<Value> = all
         .into_iter()
@@ -2528,7 +2761,10 @@ async fn ep_rules_preview(
     let Ok(val) = serde_json::from_slice::<Value>(&body) else {
         return json_err(StatusCode::BAD_REQUEST, "json body required");
     };
-    let service = val.get("service").and_then(|v| v.as_str()).unwrap_or("radarr");
+    let service = val
+        .get("service")
+        .and_then(|v| v.as_str())
+        .unwrap_or("radarr");
     let rules: Vec<Value> = if let Some(draft) = val.get("draft_rule").filter(|v| !v.is_null()) {
         let mut d = draft.clone();
         if let Some(obj) = d.as_object_mut() {
@@ -2537,7 +2773,12 @@ async fn ep_rules_preview(
         let allowed = allowed_profiles(rt, service).await.ok().flatten();
         match validate_rule(&d, service, allowed.as_ref()) {
             Ok(vr) => vec![vr],
-            Err(e) => return json_err(StatusCode::BAD_REQUEST, &e.chars().take(300).collect::<String>()),
+            Err(e) => {
+                return json_err(
+                    StatusCode::BAD_REQUEST,
+                    &e.chars().take(300).collect::<String>(),
+                );
+            }
         }
     } else {
         rt.rules_store.get(service).unwrap_or_default()
@@ -2568,7 +2809,10 @@ async fn ep_rules_preview(
             return json_err(StatusCode::BAD_REQUEST, "tmdb_id (positive int) required");
         };
         let Some(ref rcfg) = rt.radarr else {
-            return json_err(StatusCode::SERVICE_UNAVAILABLE, "Radarr must be configured first");
+            return json_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Radarr must be configured first",
+            );
         };
         let classifier = MetadataClassifier {
             policy_path: rt.policy_path.clone(),
@@ -2624,7 +2868,10 @@ async fn ep_rules_preview(
             return json_err(StatusCode::BAD_REQUEST, "tvdb_id (positive int) required");
         };
         let Some(ref scfg) = rt.sonarr else {
-            return json_err(StatusCode::SERVICE_UNAVAILABLE, "Sonarr must be configured first");
+            return json_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Sonarr must be configured first",
+            );
         };
         let client = match build_service_http_client(&scfg.upstream_url, 10.0) {
             Ok(client) => client,
@@ -2728,7 +2975,9 @@ async fn build_settings_view(rt: &GatewayRuntime, headers: &HeaderMap, uri: &Uri
         None
     };
 
-    let mut view = rt.settings_store.public_view(&effective_services(rt), admin_pub);
+    let mut view = rt
+        .settings_store
+        .public_view(&effective_services(rt), admin_pub);
     let proto = request_scheme(headers, uri);
     let hostport = headers
         .get("x-forwarded-host")
@@ -2824,7 +3073,10 @@ async fn ep_actions_put(
         json!({ "actions": { &svc: val } })
     };
     if let Err(e) = rt.settings_store.update(&patch) {
-        return json_err(StatusCode::BAD_REQUEST, &e.chars().take(300).collect::<String>());
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            &e.chars().take(300).collect::<String>(),
+        );
     }
     if let Some(ref audit) = rt.audit {
         audit.record(
@@ -2883,11 +3135,17 @@ async fn ep_settings_put(
         .and_then(|a| a.as_object())
         .is_some_and(|a| a.contains_key("session_epoch"))
     {
-        return json_err(StatusCode::BAD_REQUEST, "admin.session_epoch is managed internally");
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "admin.session_epoch is managed internally",
+        );
     }
     let prev_snapshot = rt.settings_store.snapshot();
     if let Err(e) = rt.settings_store.update(&val) {
-        return json_err(StatusCode::BAD_REQUEST, &e.chars().take(300).collect::<String>());
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            &e.chars().take(300).collect::<String>(),
+        );
     }
     let next = match state.hot_reload() {
         Ok(next) => next,
@@ -2895,7 +3153,10 @@ async fn ep_settings_put(
             let _ = rt.settings_store.restore(prev_snapshot);
             return json_err(
                 StatusCode::BAD_REQUEST,
-                &format!("Settings rejected on reload: {}", e.chars().take(250).collect::<String>()),
+                &format!(
+                    "Settings rejected on reload: {}",
+                    e.chars().take(250).collect::<String>()
+                ),
             );
         }
     };
@@ -2937,8 +3198,14 @@ async fn ep_change_password(
         Err(r) => return r,
     };
     let val = serde_json::from_slice::<Value>(&body).unwrap_or_else(|_| json!({}));
-    let current = val.get("current_password").and_then(|v| v.as_str()).unwrap_or("");
-    let new_pw = val.get("new_password").and_then(|v| v.as_str()).unwrap_or("");
+    let current = val
+        .get("current_password")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let new_pw = val
+        .get("new_password")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
 
     let peer_addr = extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
     if state.login_limiter.is_limited(peer_addr, &headers) {
@@ -2961,7 +3228,10 @@ async fn ep_change_password(
         return json_err(StatusCode::UNAUTHORIZED, "current password incorrect");
     }
     if new_pw.len() < 8 || new_pw.len() > 256 {
-        return json_err(StatusCode::BAD_REQUEST, "new password must be 8–256 characters");
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "new password must be 8–256 characters",
+        );
     }
     let new_hash = hash_password(new_pw);
     let new_epoch = cfg.session_epoch + 1;
@@ -3007,8 +3277,10 @@ async fn ep_change_password(
         "sessions_reset": true,
     }))
     .into_response();
-    resp.headers_mut()
-        .insert(http::header::SET_COOKIE, set_session_cookie(&token, is_secure_request(&headers, &uri)));
+    resp.headers_mut().insert(
+        http::header::SET_COOKIE,
+        set_session_cookie(&token, is_secure_request(&headers, &uri)),
+    );
     resp
 }
 
@@ -3028,7 +3300,10 @@ async fn ep_seerr_key_copy(
         return json_err(StatusCode::FORBIDDEN, "API keys cannot fetch the Seerr key");
     }
     let val = serde_json::from_slice::<Value>(&body).unwrap_or_else(|_| json!({}));
-    let service = val.get("service").and_then(|v| v.as_str()).unwrap_or("shared");
+    let service = val
+        .get("service")
+        .and_then(|v| v.as_str())
+        .unwrap_or("shared");
     let key = match service {
         "shared" => {
             if rt.seerr_key.is_empty() {
@@ -3046,7 +3321,12 @@ async fn ep_seerr_key_copy(
         },
         "tautulli" => match &rt.tautulli {
             Some(t) if !t.caller_key.is_empty() => t.caller_key.clone(),
-            _ => return json_err(StatusCode::CONFLICT, "no caller key configured for tautulli"),
+            _ => {
+                return json_err(
+                    StatusCode::CONFLICT,
+                    "no caller key configured for tautulli",
+                );
+            }
         },
         _ => {
             return json_err(
@@ -3074,8 +3354,10 @@ async fn ep_seerr_key_copy(
         "fingerprint": fp,
     }))
     .into_response();
-    resp.headers_mut()
-        .insert(http::header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp.headers_mut().insert(
+        http::header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store"),
+    );
     resp
 }
 
@@ -3109,7 +3391,12 @@ async fn ep_settings_test(
             supplied_base.clone()
         };
         let url_changed = !supplied_base.is_empty() && supplied_base != saved_base;
-        let supplied_key = val.get("key").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let supplied_key = val
+            .get("key")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
         let key = if !supplied_key.is_empty() {
             supplied_key
         } else if !url_changed {
@@ -3118,7 +3405,8 @@ async fn ep_settings_test(
             String::new()
         };
         if base_raw.is_empty() {
-            return Json(json!({ "ok": false, "status": 0, "error": "Seerr URL required" })).into_response();
+            return Json(json!({ "ok": false, "status": 0, "error": "Seerr URL required" }))
+                .into_response();
         }
         let base = match validate_app_url(&base_raw) {
             Ok(u) => u,
@@ -3160,10 +3448,12 @@ async fn ep_settings_test(
                         detail = format!("{} server(s)", arr.len());
                     }
                 }
-                return Json(json!({ "ok": st == 200, "status": st, "detail": detail })).into_response();
+                return Json(json!({ "ok": st == 200, "status": st, "detail": detail }))
+                    .into_response();
             }
             Err(_) => {
-                return Json(json!({ "ok": false, "status": 0, "error": "HTTPError" })).into_response();
+                return Json(json!({ "ok": false, "status": 0, "error": "HTTPError" }))
+                    .into_response();
             }
         }
     }
@@ -3192,7 +3482,12 @@ async fn ep_settings_test(
         supplied_url.clone()
     };
     let url_changed = !supplied_url.is_empty() && supplied_url != saved_url;
-    let supplied_key = val.get("key").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let supplied_key = val
+        .get("key")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
     let key = if !supplied_key.is_empty() {
         supplied_key
     } else if !url_changed {
@@ -3262,7 +3557,11 @@ async fn ep_settings_test(
         if let Ok(j) = r.json::<Value>().await {
             match service {
                 "radarr" | "sonarr" => {
-                    detail = j.get("version").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    detail = j
+                        .get("version")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
                 }
                 "tautulli" => {
                     let resp = j.get("response");
@@ -3273,7 +3572,9 @@ async fn ep_settings_test(
                         .or_else(|| resp.and_then(|x| x.get("result")).and_then(|v| v.as_str()))
                         .unwrap_or("")
                         .to_string();
-                    if resp.and_then(|x| x.get("result")).and_then(|v| v.as_str()) != Some("success") {
+                    if resp.and_then(|x| x.get("result")).and_then(|v| v.as_str())
+                        != Some("success")
+                    {
                         status = 502;
                     }
                 }
@@ -3338,7 +3639,8 @@ fn seerr_enrollment_base(
         }
         format!("{proto}://{hostport}")
     };
-    let mut u = Url::parse(&raw).map_err(|_| "Application URL is not a valid absolute URL".to_string())?;
+    let mut u =
+        Url::parse(&raw).map_err(|_| "Application URL is not a valid absolute URL".to_string())?;
     if u.host_str().unwrap_or("").is_empty() {
         return Err("Application URL is missing a host".to_string());
     }
@@ -3359,7 +3661,8 @@ fn seerr_target(
     service: &str,
 ) -> Result<SeerrTarget, String> {
     let base = seerr_enrollment_base(rt, headers, uri)?;
-    let u = Url::parse(&base).map_err(|_| "Application URL is not a valid absolute URL".to_string())?;
+    let u =
+        Url::parse(&base).map_err(|_| "Application URL is not a valid absolute URL".to_string())?;
     let scheme = u.scheme().to_string();
     let host = u.host_str().unwrap_or("").to_string();
     if host.is_empty() {
@@ -3377,9 +3680,21 @@ fn seerr_target(
         rt.seerr_key.clone()
     } else {
         match service {
-            "radarr" => rt.radarr.as_ref().map(|r| r.caller_key.clone()).unwrap_or_default(),
-            "sonarr" => rt.sonarr.as_ref().map(|s| s.caller_key.clone()).unwrap_or_default(),
-            "tautulli" => rt.tautulli.as_ref().map(|t| t.caller_key.clone()).unwrap_or_default(),
+            "radarr" => rt
+                .radarr
+                .as_ref()
+                .map(|r| r.caller_key.clone())
+                .unwrap_or_default(),
+            "sonarr" => rt
+                .sonarr
+                .as_ref()
+                .map(|s| s.caller_key.clone())
+                .unwrap_or_default(),
+            "tautulli" => rt
+                .tautulli
+                .as_ref()
+                .map(|t| t.caller_key.clone())
+                .unwrap_or_default(),
             _ => String::new(),
         }
     };
@@ -3424,8 +3739,16 @@ fn describe_seerr_enrollment(svc: &str, entries: &[Value], target: &SeerrTarget)
                     .is_some_and(|s| !s.is_empty())
         })
         .collect();
-    if let Some(m) = meaningful.iter().copied().find(|e| entry_matches(e, target)) {
-        if svc == "tautulli" || m.get("isDefault").and_then(|v| v.as_bool()).unwrap_or(false) {
+    if let Some(m) = meaningful
+        .iter()
+        .copied()
+        .find(|e| entry_matches(e, target))
+    {
+        if svc == "tautulli"
+            || m.get("isDefault")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+        {
             let detail = if svc == "tautulli" {
                 format!("Points at {place}")
             } else {
@@ -3473,17 +3796,29 @@ async fn seerr_enrollment_checks(
             }
         };
         let listed = if *svc == "tautulli" {
-            client.get_tautulli().await.map(|v| vec![v]).map_err(|e| e.message)
+            client
+                .get_tautulli()
+                .await
+                .map(|v| vec![v])
+                .map_err(|e| e.message)
         } else if *svc == "sonarr" {
-            client.list_sonarr().await.map(|v| match v {
-                Value::Array(rows) => rows,
-                _ => Vec::new(),
-            }).map_err(|e| e.message)
+            client
+                .list_sonarr()
+                .await
+                .map(|v| match v {
+                    Value::Array(rows) => rows,
+                    _ => Vec::new(),
+                })
+                .map_err(|e| e.message)
         } else {
-            client.list_radarr().await.map(|v| match v {
-                Value::Array(rows) => rows,
-                _ => Vec::new(),
-            }).map_err(|e| e.message)
+            client
+                .list_radarr()
+                .await
+                .map(|v| match v {
+                    Value::Array(rows) => rows,
+                    _ => Vec::new(),
+                })
+                .map_err(|e| e.message)
         };
         match listed {
             Err(msg) => out.push(seerr_enrollment_row(
@@ -3508,7 +3843,11 @@ fn entry_matches(entry: &Value, target: &SeerrTarget) -> bool {
         .unwrap_or("");
     entry.get("hostname").and_then(|v| v.as_str()).unwrap_or("") == target.hostname
         && entry.get("port").and_then(|v| v.as_i64()).unwrap_or(0) == target.port as i64
-        && entry.get("useSsl").and_then(|v| v.as_bool()).unwrap_or(false) == target.use_ssl
+        && entry
+            .get("useSsl")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+            == target.use_ssl
         && norm_base(ub) == norm_base(&target.url_base)
         && entry.get("apiKey").and_then(|v| v.as_str()).unwrap_or("") == target.api_key
 }
@@ -3535,7 +3874,11 @@ fn entry_same_endpoint(entry: &Value, target: &SeerrTarget) -> bool {
 
 fn entry_points_at_relayarr(entry: &Value, target: &SeerrTarget) -> bool {
     entry_same_endpoint(entry, target)
-        && entry.get("useSsl").and_then(|v| v.as_bool()).unwrap_or(false) == target.use_ssl
+        && entry
+            .get("useSsl")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+            == target.use_ssl
 }
 
 fn entry_summary(entry: &Value, target: &SeerrTarget) -> Value {
@@ -3574,10 +3917,19 @@ async fn ep_seerr_servers(
     let (mut url, mut key, _) = seerr_cfg(rt);
     if method == Method::POST {
         if let Ok(val) = serde_json::from_slice::<Value>(&body) {
-            if let Some(u) = val.get("url").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(u) = val
+                .get("url")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 url = u.trim_end_matches('/').to_string();
             }
-            if let Some(k) = val.get("api_key").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+            if let Some(k) = val
+                .get("api_key")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            {
                 key = k.to_string();
             }
         }
@@ -3643,23 +3995,40 @@ async fn ep_seerr_servers(
     }
     let client = SeerrAdminClient::new(&url, &key, 10.0);
     out["services"]["radarr"] = match client.list_radarr().await {
-        Ok(Value::Array(arr)) => json!({ "entries": arr.iter().map(|e| entry_summary(e, &t_radarr)).collect::<Vec<_>>() }),
+        Ok(Value::Array(arr)) => {
+            json!({ "entries": arr.iter().map(|e| entry_summary(e, &t_radarr)).collect::<Vec<_>>() })
+        }
         Ok(_) => json!({ "entries": [] }),
-        Err(e) => json!({ "entries": [], "error": format!("SeerrApiError: {}", e.message).chars().take(200).collect::<String>() }),
+        Err(e) => {
+            json!({ "entries": [], "error": format!("SeerrApiError: {}", e.message).chars().take(200).collect::<String>() })
+        }
     };
     out["services"]["sonarr"] = match client.list_sonarr().await {
-        Ok(Value::Array(arr)) => json!({ "entries": arr.iter().map(|e| entry_summary(e, &t_sonarr)).collect::<Vec<_>>() }),
+        Ok(Value::Array(arr)) => {
+            json!({ "entries": arr.iter().map(|e| entry_summary(e, &t_sonarr)).collect::<Vec<_>>() })
+        }
         Ok(_) => json!({ "entries": [] }),
-        Err(e) => json!({ "entries": [], "error": format!("SeerrApiError: {}", e.message).chars().take(200).collect::<String>() }),
+        Err(e) => {
+            json!({ "entries": [], "error": format!("SeerrApiError: {}", e.message).chars().take(200).collect::<String>() })
+        }
     };
     out["services"]["tautulli"] = match client.get_tautulli().await {
-        Ok(entry) if entry.get("hostname").and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty())
-            || entry.get("apiKey").and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty()) =>
+        Ok(entry)
+            if entry
+                .get("hostname")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.is_empty())
+                || entry
+                    .get("apiKey")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| !s.is_empty()) =>
         {
             json!({ "entry": entry_summary(&entry, &t_tautulli) })
         }
         Ok(_) => json!({ "entry": Value::Null }),
-        Err(e) => json!({ "entry": Value::Null, "error": format!("SeerrApiError: {}", e.message).chars().take(200).collect::<String>() }),
+        Err(e) => {
+            json!({ "entry": Value::Null, "error": format!("SeerrApiError: {}", e.message).chars().take(200).collect::<String>() })
+        }
     };
     Json(out).into_response()
 }
@@ -3741,15 +4110,25 @@ async fn ep_seerr_auto_configure(
         let res = if *svc == "tautulli" {
             match client.get_tautulli().await {
                 Ok(existing)
-                    if existing.get("hostname").and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty())
-                        || existing.get("apiKey").and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty()) =>
+                    if existing
+                        .get("hostname")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|s| !s.is_empty())
+                        || existing
+                            .get("apiKey")
+                            .and_then(|v| v.as_str())
+                            .is_some_and(|s| !s.is_empty()) =>
                 {
                     if entry_matches(&existing, &target) {
                         json!({"action": "exists_match", "detail": "already points at Relayarr"})
                     } else if entry_same_endpoint(&existing, &target) {
                         match client.update_tautulli(&target_body).await {
-                            Ok(_) => json!({"action": "repaired", "detail": "was pointing at Relayarr with the wrong URL base/key; corrected in Seerr"}),
-                            Err(e) => json!({"action": "error", "detail": e.message.chars().take(200).collect::<String>()}),
+                            Ok(_) => {
+                                json!({"action": "repaired", "detail": "was pointing at Relayarr with the wrong URL base/key; corrected in Seerr"})
+                            }
+                            Err(e) => {
+                                json!({"action": "error", "detail": e.message.chars().take(200).collect::<String>()})
+                            }
                         }
                     } else {
                         json!({"action": "exists_different", "detail": "existing Tautulli config points elsewhere; left untouched"})
@@ -3757,9 +4136,13 @@ async fn ep_seerr_auto_configure(
                 }
                 Ok(_) => match client.update_tautulli(&target_body).await {
                     Ok(_) => json!({"action": "created", "detail": "Tautulli pointed at Relayarr"}),
-                    Err(e) => json!({"action": "error", "detail": e.message.chars().take(200).collect::<String>()}),
+                    Err(e) => {
+                        json!({"action": "error", "detail": e.message.chars().take(200).collect::<String>()})
+                    }
                 },
-                Err(e) => json!({"action": "error", "detail": e.message.chars().take(200).collect::<String>()}),
+                Err(e) => {
+                    json!({"action": "error", "detail": e.message.chars().take(200).collect::<String>()})
+                }
             }
         } else {
             let list_res = if *svc == "radarr" {
@@ -3768,7 +4151,9 @@ async fn ep_seerr_auto_configure(
                 client.list_sonarr().await
             };
             match list_res {
-                Err(e) => json!({"action": "error", "detail": e.message.chars().take(200).collect::<String>()}),
+                Err(e) => {
+                    json!({"action": "error", "detail": e.message.chars().take(200).collect::<String>()})
+                }
                 Ok(entries_val) => {
                     let entries = entries_val.as_array().cloned().unwrap_or_default();
                     if let Some(m) = entries.iter().find(|e| entry_matches(e, &target)) {
@@ -3785,11 +4170,16 @@ async fn ep_seerr_auto_configure(
                                 client.update_sonarr(eid, &payload).await
                             };
                             match upd {
-                                Ok(_) => json!({"action": "promoted_default", "detail": "was pointing at Relayarr; set as default in Seerr"}),
-                                Err(e) => json!({"action": "error", "detail": e.message.chars().take(200).collect::<String>()}),
+                                Ok(_) => {
+                                    json!({"action": "promoted_default", "detail": "was pointing at Relayarr; set as default in Seerr"})
+                                }
+                                Err(e) => {
+                                    json!({"action": "error", "detail": e.message.chars().take(200).collect::<String>()})
+                                }
                             }
                         }
-                    } else if let Some(m) = entries.iter().find(|e| entry_same_endpoint(e, &target)) {
+                    } else if let Some(m) = entries.iter().find(|e| entry_same_endpoint(e, &target))
+                    {
                         let mut repaired = m.clone();
                         if let Some(obj) = repaired.as_object_mut() {
                             obj.insert("hostname".into(), json!(target.hostname));
@@ -3808,8 +4198,12 @@ async fn ep_seerr_auto_configure(
                             client.update_sonarr(eid, &payload).await
                         };
                         match upd {
-                            Ok(_) => json!({"action": "repaired", "detail": "was pointing at Relayarr with the wrong URL base/key; corrected in Seerr"}),
-                            Err(e) => json!({"action": "error", "detail": e.message.chars().take(200).collect::<String>()}),
+                            Ok(_) => {
+                                json!({"action": "repaired", "detail": "was pointing at Relayarr with the wrong URL base/key; corrected in Seerr"})
+                            }
+                            Err(e) => {
+                                json!({"action": "error", "detail": e.message.chars().take(200).collect::<String>()})
+                            }
                         }
                     } else if !entries.is_empty() {
                         json!({"action": "exists_different", "detail": "existing server(s) point elsewhere; left untouched — fix or remove it in Seerr, then Auto-configure"})
@@ -3820,10 +4214,20 @@ async fn ep_seerr_auto_configure(
                             client.test_sonarr(&target_body).await
                         };
                         match tested {
-                            Err(e) => json!({"action": "error", "detail": e.message.chars().take(200).collect::<String>()}),
+                            Err(e) => {
+                                json!({"action": "error", "detail": e.message.chars().take(200).collect::<String>()})
+                            }
                             Ok(tv) => {
-                                let profs = tv.get("profiles").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-                                let folders = tv.get("rootFolders").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+                                let profs = tv
+                                    .get("profiles")
+                                    .and_then(|v| v.as_array())
+                                    .cloned()
+                                    .unwrap_or_default();
+                                let folders = tv
+                                    .get("rootFolders")
+                                    .and_then(|v| v.as_array())
+                                    .cloned()
+                                    .unwrap_or_default();
                                 if profs.is_empty() || folders.is_empty() {
                                     json!({"action": "test_failed", "detail": "Seerr could not read profiles/root folders from Relayarr"})
                                 } else {
@@ -3831,8 +4235,20 @@ async fn ep_seerr_auto_configure(
                                     if let Some(cb) = create_body.as_object_mut() {
                                         cb.insert("name".into(), Value::String("Relayarr".into()));
                                         cb.insert("activeProfileId".into(), profs[0]["id"].clone());
-                                        cb.insert("activeProfileName".into(), profs[0].get("name").cloned().unwrap_or_else(|| Value::String(String::new())));
-                                        cb.insert("activeDirectory".into(), folders[0].get("path").cloned().unwrap_or_else(|| Value::String(String::new())));
+                                        cb.insert(
+                                            "activeProfileName".into(),
+                                            profs[0]
+                                                .get("name")
+                                                .cloned()
+                                                .unwrap_or_else(|| Value::String(String::new())),
+                                        );
+                                        cb.insert(
+                                            "activeDirectory".into(),
+                                            folders[0]
+                                                .get("path")
+                                                .cloned()
+                                                .unwrap_or_else(|| Value::String(String::new())),
+                                        );
                                         cb.insert("tags".into(), json!([]));
                                         cb.insert("is4k".into(), Value::Bool(false));
                                         cb.insert("isDefault".into(), Value::Bool(true));
@@ -3841,12 +4257,27 @@ async fn ep_seerr_auto_configure(
                                         cb.insert("tagRequests".into(), Value::Bool(false));
                                         cb.insert("overrideRule".into(), json!([]));
                                         if *svc == "radarr" {
-                                            cb.insert("minimumAvailability".into(), Value::String("released".into()));
+                                            cb.insert(
+                                                "minimumAvailability".into(),
+                                                Value::String("released".into()),
+                                            );
                                         } else {
-                                            cb.insert("seriesType".into(), Value::String("standard".into()));
-                                            cb.insert("animeSeriesType".into(), Value::String("standard".into()));
-                                            cb.insert("enableSeasonFolders".into(), Value::Bool(true));
-                                            cb.insert("monitorNewItems".into(), Value::String("none".into()));
+                                            cb.insert(
+                                                "seriesType".into(),
+                                                Value::String("standard".into()),
+                                            );
+                                            cb.insert(
+                                                "animeSeriesType".into(),
+                                                Value::String("standard".into()),
+                                            );
+                                            cb.insert(
+                                                "enableSeasonFolders".into(),
+                                                Value::Bool(true),
+                                            );
+                                            cb.insert(
+                                                "monitorNewItems".into(),
+                                                Value::String("none".into()),
+                                            );
                                         }
                                     }
                                     let cr = if *svc == "radarr" {
@@ -3855,8 +4286,12 @@ async fn ep_seerr_auto_configure(
                                         client.create_sonarr(&create_body).await
                                     };
                                     match cr {
-                                        Ok(_) => json!({"action": "created", "detail": "added to Seerr as the default server"}),
-                                        Err(e) => json!({"action": "error", "detail": e.message.chars().take(200).collect::<String>()}),
+                                        Ok(_) => {
+                                            json!({"action": "created", "detail": "added to Seerr as the default server"})
+                                        }
+                                        Err(e) => {
+                                            json!({"action": "error", "detail": e.message.chars().take(200).collect::<String>()})
+                                        }
                                     }
                                 }
                             }
@@ -3905,7 +4340,11 @@ async fn do_search(rt: &GatewayRuntime, kind: &str, q: &str) -> Result<Vec<Value
             if !r.status().is_success() {
                 return Err("HTTPStatusError".to_string());
             }
-            let Value::Array(rows) = r.json::<Value>().await.map_err(|_| "ValueError".to_string())? else {
+            let Value::Array(rows) = r
+                .json::<Value>()
+                .await
+                .map_err(|_| "ValueError".to_string())?
+            else {
                 return Ok(vec![]);
             };
             Ok(rows
@@ -3939,7 +4378,11 @@ async fn do_search(rt: &GatewayRuntime, kind: &str, q: &str) -> Result<Vec<Value
             if !r.status().is_success() {
                 return Err("HTTPStatusError".to_string());
             }
-            let Value::Array(rows) = r.json::<Value>().await.map_err(|_| "ValueError".to_string())? else {
+            let Value::Array(rows) = r
+                .json::<Value>()
+                .await
+                .map_err(|_| "ValueError".to_string())?
+            else {
                 return Ok(vec![]);
             };
             Ok(rows
@@ -4065,7 +4508,9 @@ fn serve_ui_file(ui_dir: &Path, rel: &str) -> Response {
     let mut is_asset = false;
     if !trimmed.is_empty() && !trimmed.contains("..") && !trimmed.contains('\\') {
         let candidate = ui_dir.join(trimmed);
-        if let (Ok(canon_dir), Ok(canon_file)) = (fs::canonicalize(ui_dir), fs::canonicalize(&candidate)) {
+        if let (Ok(canon_dir), Ok(canon_file)) =
+            (fs::canonicalize(ui_dir), fs::canonicalize(&candidate))
+        {
             if canon_file.starts_with(&canon_dir) && canon_file.is_file() {
                 chosen = canon_file;
                 is_asset = trimmed.starts_with("assets/") || trimmed.contains("/assets/");
@@ -4260,18 +4705,33 @@ fn admin_routes(router: Router<Arc<GatewayState>>) -> Router<Arc<GatewayState>> 
         .route("/admin/api/auth/logout", post(ep_logout))
         .route("/admin/api/auth/apikey-verify", post(ep_apikey_verify))
         // Admin API keys
-        .route("/admin/api/api-keys", get(ep_api_keys_list).post(ep_api_key_create))
+        .route(
+            "/admin/api/api-keys",
+            get(ep_api_keys_list).post(ep_api_key_create),
+        )
         .route("/admin/api/api-keys/current", get(ep_api_key_current))
-        .route("/admin/api/api-keys/current/rotate", post(ep_api_key_rotate_current))
-        .route("/admin/api/api-keys/rotate-current", post(ep_api_key_rotate_current))
+        .route(
+            "/admin/api/api-keys/current/rotate",
+            post(ep_api_key_rotate_current),
+        )
+        .route(
+            "/admin/api/api-keys/rotate-current",
+            post(ep_api_key_rotate_current),
+        )
         .route("/admin/api/api-keys/{key_id}", delete(ep_api_key_revoke))
-        .route("/admin/api/api-keys/{key_id}/rotate", post(ep_api_key_rotate))
+        .route(
+            "/admin/api/api-keys/{key_id}/rotate",
+            post(ep_api_key_rotate),
+        )
         // Status, Checks, Audit, Notifications
         .route("/admin/api/status", get(ep_status))
         .route("/admin/api/ready", get(ep_ready))
         .route("/admin/api/setup-check", get(ep_setup_check))
         .route("/admin/api/journal", get(ep_journal_list))
-        .route("/admin/api/journal/{service}/{key}", delete(ep_journal_clear))
+        .route(
+            "/admin/api/journal/{service}/{key}",
+            delete(ep_journal_clear),
+        )
         .route("/admin/api/audit", get(ep_audit))
         .route("/admin/api/notifications/test", post(ep_notify_test))
         // Profiles, Roots, Rules
@@ -4287,7 +4747,10 @@ fn admin_routes(router: Router<Arc<GatewayState>>) -> Router<Arc<GatewayState>> 
             put(ep_rules_update).delete(ep_rules_delete),
         )
         // Settings, Actions, Seerr, Search, Restart
-        .route("/admin/api/settings", get(ep_settings_get).put(ep_settings_put))
+        .route(
+            "/admin/api/settings",
+            get(ep_settings_get).put(ep_settings_put),
+        )
         .route("/admin/api/settings/test", post(ep_settings_test))
         .route("/admin/api/settings/seerr-key", post(ep_seerr_key_copy))
         .route("/admin/api/settings/password", post(ep_change_password))
@@ -4297,7 +4760,10 @@ fn admin_routes(router: Router<Arc<GatewayState>>) -> Router<Arc<GatewayState>> 
             "/admin/api/seerr/servers",
             get(ep_seerr_servers).post(ep_seerr_servers),
         )
-        .route("/admin/api/seerr/auto-configure", post(ep_seerr_auto_configure))
+        .route(
+            "/admin/api/seerr/auto-configure",
+            post(ep_seerr_auto_configure),
+        )
         .route("/admin/api/search/{kind}", get(ep_search))
         .route("/admin/api/system/restart", post(ep_system_restart))
         // Admin UI SPA
@@ -4347,7 +4813,8 @@ mod seerr_enrollment_tests {
             "apiKey": "other",
             "isDefault": true
         }]);
-        let (ok, detail) = describe_seerr_enrollment("radarr", elsewhere.as_array().unwrap(), &target());
+        let (ok, detail) =
+            describe_seerr_enrollment("radarr", elsewhere.as_array().unwrap(), &target());
         assert!(!ok, "{detail}");
         assert!(detail.contains("does not point"));
 
@@ -4359,7 +4826,8 @@ mod seerr_enrollment_tests {
             "apiKey": "caller-key",
             "isDefault": false
         }]);
-        let (ok, detail) = describe_seerr_enrollment("radarr", not_default.as_array().unwrap(), &target());
+        let (ok, detail) =
+            describe_seerr_enrollment("radarr", not_default.as_array().unwrap(), &target());
         assert!(!ok, "{detail}");
         assert!(detail.contains("not the default"));
 

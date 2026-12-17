@@ -5,14 +5,14 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use axum::Json;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use reqwest::Client;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
@@ -20,11 +20,11 @@ use crate::actions::is_allowed_in;
 use crate::audit::{AuditLog, AuditMeta};
 use crate::journal::Journal;
 use crate::notify::Notifier;
-use crate::rules::{evaluate, sonarr_context, RulesStore};
+use crate::rules::{RulesStore, evaluate, sonarr_context};
 use crate::settings_store::SettingsStore;
 use crate::util::{
-    as_pos_i64, as_strict_i64, canonical_json, ct_eq_str, is_valid_canonical_posix_root,
-    build_service_http_client, parse_json_strict, validate_service_url,
+    as_pos_i64, as_strict_i64, build_service_http_client, canonical_json, ct_eq_str,
+    is_valid_canonical_posix_root, parse_json_strict, validate_service_url,
 };
 
 #[derive(Clone)]
@@ -126,10 +126,16 @@ fn eligible_episode_ids(
     let mut eligible = Vec::new();
     let now = Utc::now();
     for row in rows {
-        let sn = row.get("seasonNumber").and_then(|v| v.as_i64()).unwrap_or(-1);
+        let sn = row
+            .get("seasonNumber")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(-1);
         let mon = row.get("monitored").and_then(|v| v.as_bool()) == Some(true);
         let has_file = row.get("hasFile").and_then(|v| v.as_bool()) == Some(true);
-        let ef_id = row.get("episodeFileId").and_then(|v| v.as_i64()).unwrap_or(0);
+        let ef_id = row
+            .get("episodeFileId")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
         let id = row.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
         if !seasons.contains(&sn) || !mon || has_file || ef_id != 0 || queued.contains(&id) {
             continue;
@@ -224,7 +230,10 @@ impl SonarrAdapter {
         if meta.upgraded == Some(true) {
             if let Some(ref notifier) = self.notifier {
                 let title = meta.title.as_deref().unwrap_or(subject);
-                let prof = meta.profile_applied.as_deref().unwrap_or("upgraded profile");
+                let prof = meta
+                    .profile_applied
+                    .as_deref()
+                    .unwrap_or("upgraded profile");
                 let rname = meta.rule_name.as_deref().unwrap_or("rule");
                 let msg = format!(
                     "Sonarr request upgraded to {prof} by rule '{rname}' (submitted: {}).",
@@ -312,7 +321,13 @@ impl SonarrAdapter {
 
     async fn series_readback(&self, target: i64, deadline: Instant) -> Result<Value, SonarrErr> {
         let fresh = self
-            .backend(reqwest::Method::GET, &format!("series/{target}"), None, None, deadline)
+            .backend(
+                reqwest::Method::GET,
+                &format!("series/{target}"),
+                None,
+                None,
+                deadline,
+            )
             .await?;
         let obj = fresh.as_object().ok_or(SonarrErr::Rejected(503))?;
         req_cond(
@@ -408,7 +423,10 @@ impl SonarrAdapter {
             req_cond(!rows.is_empty() || seen.len() as i64 == count, 503)?;
             for row in rows {
                 let rid = as_pos_i64(row.get("id")).ok_or(SonarrErr::Rejected(503))?;
-                req_cond(!seen.contains(&rid) && as_pos_i64(row.get("seriesId")).is_some(), 503)?;
+                req_cond(
+                    !seen.contains(&rid) && as_pos_i64(row.get("seriesId")).is_some(),
+                    503,
+                )?;
                 let ep_id = as_pos_i64(row.get("episodeId"))
                     .or_else(|| as_pos_i64(row.get("episode").and_then(|e| e.get("id"))))
                     .ok_or(SonarrErr::Rejected(503))?;
@@ -445,12 +463,18 @@ impl SonarrAdapter {
             req_cond(obj.contains_key(*f), 400)?;
         }
         for k in obj.keys() {
-            req_cond(REQUIRED.contains(&k.as_str()) || OPTIONAL.contains(&k.as_str()), 400)?;
+            req_cond(
+                REQUIRED.contains(&k.as_str()) || OPTIONAL.contains(&k.as_str()),
+                400,
+            )?;
         }
         let req_pid = as_pos_i64(obj.get("qualityProfileId")).ok_or(SonarrErr::Rejected(400))?;
         let tvdb_id = as_pos_i64(obj.get("tvdbId")).ok_or(SonarrErr::Rejected(400))?;
         req_cond(obj.get("monitored") == Some(&Value::Bool(true)), 400)?;
-        let rf = obj.get("rootFolderPath").and_then(|v| v.as_str()).unwrap_or("");
+        let rf = obj
+            .get("rootFolderPath")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         req_cond(self.cfg.allowed_root_folders.iter().any(|r| r == rf), 400)?;
         req_cond(
             obj.get("title")
@@ -530,7 +554,13 @@ impl SonarrAdapter {
         let mut p_exist = HashMap::new();
         p_exist.insert("tvdbId".into(), tvdb_id.to_string());
         let existing_val = self
-            .backend(reqwest::Method::GET, "series", None, Some(&p_exist), deadline)
+            .backend(
+                reqwest::Method::GET,
+                "series",
+                None,
+                Some(&p_exist),
+                deadline,
+            )
             .await?;
         let existing = existing_val.as_array().ok_or(SonarrErr::Rejected(503))?;
 
@@ -560,7 +590,13 @@ impl SonarrAdapter {
         let mut p_lookup = HashMap::new();
         p_lookup.insert("term".into(), format!("tvdb:{tvdb_id}"));
         let lookup_val = self
-            .backend(reqwest::Method::GET, "series/lookup", None, Some(&p_lookup), deadline)
+            .backend(
+                reqwest::Method::GET,
+                "series/lookup",
+                None,
+                Some(&p_lookup),
+                deadline,
+            )
             .await?;
         let lookup_arr = lookup_val.as_array().ok_or(SonarrErr::Rejected(503))?;
         req_cond(
@@ -618,13 +654,17 @@ impl SonarrAdapter {
                 let (hit, _trace) = evaluate(&ctx, &rules, "sonarr");
                 if let Some(rule) = hit {
                     hit_rule_id = rule.get("id").and_then(|v| v.as_str()).map(str::to_string);
-                    hit_rule_name = rule.get("name").and_then(|v| v.as_str()).map(str::to_string);
+                    hit_rule_name = rule
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string);
                     let act = rule
                         .get("action")
                         .and_then(|v| v.as_object())
                         .ok_or(SonarrErr::Rejected(503))?;
                     if act.get("type").and_then(|v| v.as_str()) != Some("keep_default") {
-                        let pid = as_pos_i64(act.get("profile_id")).ok_or(SonarrErr::Rejected(503))?;
+                        let pid =
+                            as_pos_i64(act.get("profile_id")).ok_or(SonarrErr::Rejected(503))?;
                         let pname = act
                             .get("profile_name")
                             .and_then(|v| v.as_str())
@@ -633,11 +673,12 @@ impl SonarrAdapter {
                         effective_profile = pid;
                         expected_name = Some(pname.to_string());
                     }
-                    if let Some(rrf) = act.get("root_folder").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
-                        req_cond(
-                            self.cfg.allowed_root_folders.iter().any(|r| r == rrf),
-                            503,
-                        )?;
+                    if let Some(rrf) = act
+                        .get("root_folder")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                    {
+                        req_cond(self.cfg.allowed_root_folders.iter().any(|r| r == rrf), 503)?;
                         effective_root = rrf.to_string();
                     }
                 }
@@ -700,8 +741,13 @@ impl SonarrAdapter {
         decision_meta.upgraded = Some(expected_name.is_some());
 
         let op_key = hex::encode(Sha256::digest(
-            canonical_json(&json!([&subject, "add-series", effective_profile, &intent_seasons]))
-                .as_bytes(),
+            canonical_json(&json!([
+                &subject,
+                "add-series",
+                effective_profile,
+                &intent_seasons
+            ]))
+            .as_bytes(),
         ));
         let seasons_payload: Vec<Value> = numbers
             .iter()
@@ -745,7 +791,13 @@ impl SonarrAdapter {
         }
 
         let created = match self
-            .backend(reqwest::Method::POST, "series", Some(&payload), None, deadline)
+            .backend(
+                reqwest::Method::POST,
+                "series",
+                Some(&payload),
+                None,
+                deadline,
+            )
             .await
         {
             Ok(v) => v,
@@ -878,7 +930,13 @@ impl SonarrAdapter {
                 let mut p = HashMap::new();
                 p.insert("term".into(), format!("tvdb:{tvdb_id}"));
                 let rows_val = self
-                    .backend(reqwest::Method::GET, "series/lookup", None, Some(&p), deadline)
+                    .backend(
+                        reqwest::Method::GET,
+                        "series/lookup",
+                        None,
+                        Some(&p),
+                        deadline,
+                    )
                     .await?;
                 let rows = rows_val.as_array().ok_or(SonarrErr::Rejected(503))?;
                 req_cond(rows.len() == 1 && rows[0].is_object(), 503)?;
@@ -891,7 +949,8 @@ impl SonarrAdapter {
                 trusted_lookup = Some(tl);
             }
 
-            let fresh_parent = parent_posix(fresh_obj.get("path").and_then(|v| v.as_str()).unwrap_or(""));
+            let fresh_parent =
+                parent_posix(fresh_obj.get("path").and_then(|v| v.as_str()).unwrap_or(""));
             for (k, v) in obj {
                 if k == "monitored" || k == "seasons" {
                     continue;
@@ -938,7 +997,11 @@ impl SonarrAdapter {
                 .and_then(|v| v.as_array_mut())
                 .unwrap();
 
-            for ((old, new_val), dest) in fresh_seasons.iter().zip(incoming.iter()).zip(dest_seasons.iter_mut()) {
+            for ((old, new_val), dest) in fresh_seasons
+                .iter()
+                .zip(incoming.iter())
+                .zip(dest_seasons.iter_mut())
+            {
                 let old_obj = old.as_object().ok_or(SonarrErr::Rejected(503))?;
                 let new_obj = new_val.as_object().ok_or(SonarrErr::Rejected(400))?;
                 let old_keys: HashSet<&str> = old_obj
@@ -983,7 +1046,11 @@ impl SonarrAdapter {
                 {
                     for pr in &profs {
                         if as_pos_i64(pr.get("id")) == Some(cur_pid) {
-                            if let Some(n) = pr.get("name").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                            if let Some(n) = pr
+                                .get("name")
+                                .and_then(|v| v.as_str())
+                                .filter(|s| !s.is_empty())
+                            {
                                 pname = n.to_string();
                                 break;
                             }
@@ -1064,7 +1131,13 @@ impl SonarrAdapter {
             }
             let payload = json!({ "episodeIds": &eligible, "monitored": true });
             let (op_key, result, from_cache) = self
-                .journaled_write("episode/monitor", reqwest::Method::PUT, &payload, target, deadline)
+                .journaled_write(
+                    "episode/monitor",
+                    reqwest::Method::PUT,
+                    &payload,
+                    target,
+                    deadline,
+                )
                 .await?;
             if !from_cache {
                 let latest = self.episodes_for(target, deadline).await?;
@@ -1146,7 +1219,13 @@ impl SonarrAdapter {
         for chunk in eligible.chunks(100) {
             let payload = json!({ "name": "EpisodeSearch", "episodeIds": chunk });
             match self
-                .backend(reqwest::Method::POST, "command", Some(&payload), None, deadline)
+                .backend(
+                    reqwest::Method::POST,
+                    "command",
+                    Some(&payload),
+                    None,
+                    deadline,
+                )
                 .await
             {
                 Ok(v) => {
@@ -1167,9 +1246,11 @@ impl SonarrAdapter {
                 }
                 Err(SonarrErr::UpstreamRejected(code)) => {
                     if !dispatched {
-                        let _ = self
-                            .journal
-                            .reject(&op_key, code, &json!({"error": "upstream rejected"}));
+                        let _ = self.journal.reject(
+                            &op_key,
+                            code,
+                            &json!({"error": "upstream rejected"}),
+                        );
                     }
                     return Err(SonarrErr::Rejected(503));
                 }
@@ -1182,7 +1263,13 @@ impl SonarrAdapter {
         Ok(result)
     }
 
-    pub async fn handle(&self, method: Method, uri: Uri, headers: HeaderMap, body_bytes: Bytes) -> Response {
+    pub async fn handle(
+        &self,
+        method: Method,
+        uri: Uri,
+        headers: HeaderMap,
+        body_bytes: Bytes,
+    ) -> Response {
         let deadline = Instant::now() + Duration::from_secs_f64(self.cfg.request_timeout);
         let fut = self.handle_inner(method, uri, headers, body_bytes, deadline);
         match tokio::time::timeout(
@@ -1254,10 +1341,8 @@ impl SonarrAdapter {
         for (k, _) in &pairs {
             req_cond(seen_q.insert(k.as_str()), 400)?;
         }
-        let params: HashMap<String, String> = pairs
-            .into_iter()
-            .filter(|(k, _)| k != "apikey")
-            .collect();
+        let params: HashMap<String, String> =
+            pairs.into_iter().filter(|(k, _)| k != "apikey").collect();
 
         if method == Method::GET {
             req_cond(self.is_action_allowed("reads"), 403)?;
@@ -1323,7 +1408,13 @@ impl SonarrAdapter {
                     )?;
                 }
                 let res = self
-                    .backend(reqwest::Method::DELETE, route, None, Some(&params), deadline)
+                    .backend(
+                        reqwest::Method::DELETE,
+                        route,
+                        None,
+                        Some(&params),
+                        deadline,
+                    )
                     .await?;
                 self.record_success(
                     route,
@@ -1363,7 +1454,10 @@ impl SonarrAdapter {
             if method == Method::POST {
                 req_cond(tobj.len() == 1 && tobj.contains_key("label"), 400)?;
             } else {
-                let tid: i64 = route.split_once('/').and_then(|(_, x)| x.parse().ok()).unwrap_or(0);
+                let tid: i64 = route
+                    .split_once('/')
+                    .and_then(|(_, x)| x.parse().ok())
+                    .unwrap_or(0);
                 req_cond(
                     tobj.len() == 2
                         && tobj.contains_key("id")
@@ -1413,11 +1507,18 @@ impl SonarrAdapter {
         {
             req_cond(self.is_action_allowed("refresh_downloads"), 403)?;
             let res = self
-                .backend(reqwest::Method::POST, "command", Some(&body), None, deadline)
+                .backend(
+                    reqwest::Method::POST,
+                    "command",
+                    Some(&body),
+                    None,
+                    deadline,
+                )
                 .await?;
             req_cond(
                 res.is_object()
-                    && res.get("name").and_then(|v| v.as_str()) == Some("RefreshMonitoredDownloads"),
+                    && res.get("name").and_then(|v| v.as_str())
+                        == Some("RefreshMonitoredDownloads"),
                 503,
             )?;
             self.record_success(
@@ -1451,7 +1552,8 @@ impl SonarrAdapter {
         let mut decision_meta = AuditMeta::default();
         let result = {
             let _guard = self.mutation_lock.lock().await;
-            self.mutate(route, &body, deadline, &mut decision_meta).await?
+            self.mutate(route, &body, deadline, &mut decision_meta)
+                .await?
         };
 
         let mut parts = Vec::new();
@@ -1465,13 +1567,18 @@ impl SonarrAdapter {
             parts.push(format!("id:{id}"));
         }
         if let Some(robj) = result.as_object() {
-            if let Some(t) = robj.get("title").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+            if let Some(t) = robj
+                .get("title")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            {
                 decision_meta.title = Some(t.to_string());
             }
             if let Some(tm) = as_pos_i64(robj.get("tmdbId")) {
                 decision_meta.tmdb_id = Some(tm);
             }
-            decision_meta.tvdb_id = as_pos_i64(robj.get("tvdbId")).or_else(|| as_pos_i64(bobj.get("tvdbId")));
+            decision_meta.tvdb_id =
+                as_pos_i64(robj.get("tvdbId")).or_else(|| as_pos_i64(bobj.get("tvdbId")));
             if let Some(Value::Array(seasons)) = robj.get("seasons") {
                 let mut s_nums: Vec<i64> = seasons
                     .iter()

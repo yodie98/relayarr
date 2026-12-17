@@ -5,7 +5,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -39,7 +39,9 @@ impl Journal {
         }
         if let Ok(meta) = fs::symlink_metadata(&path) {
             if meta.file_type().is_symlink() {
-                return Err(JournalError::Other("Journal may not be a symlink".to_string()));
+                return Err(JournalError::Other(
+                    "Journal may not be a symlink".to_string(),
+                ));
             }
         }
         let db = Self::connect(&path)?;
@@ -86,7 +88,11 @@ impl Journal {
         Ok(())
     }
 
-    pub fn check_sonarr_identity(&self, tvdb_id: i64, series_id: Option<i64>) -> Result<(), JournalError> {
+    pub fn check_sonarr_identity(
+        &self,
+        tvdb_id: i64,
+        series_id: Option<i64>,
+    ) -> Result<(), JournalError> {
         let mut prefixes = vec![format!("sonarr:new:{tvdb_id}:")];
         if let Some(sid) = series_id {
             prefixes.push(format!("sonarr:{sid}:"));
@@ -136,10 +142,14 @@ impl Journal {
 
         let now = now_secs();
         if let Some((state, created, Some(code), Some(resp))) = existing {
-            if (state == "done" || state == "rejected") && (now - created) >= 0.0 && (now - created) <= 60.0 {
-                let parsed: Value = serde_json::from_str(&resp)
+            if (state == "done" || state == "rejected")
+                && (now - created) >= 0.0
+                && (now - created) <= 60.0
+            {
+                let parsed: Value =
+                    serde_json::from_str(&resp).map_err(|e| JournalError::Other(e.to_string()))?;
+                tx.commit()
                     .map_err(|e| JournalError::Other(e.to_string()))?;
-                tx.commit().map_err(|e| JournalError::Other(e.to_string()))?;
                 return Ok(Some((code as u16, parsed)));
             }
         }
@@ -153,13 +163,15 @@ impl Journal {
             params![key, subject, now],
         )
         .map_err(|e| JournalError::Other(e.to_string()))?;
-        tx.commit().map_err(|e| JournalError::Other(e.to_string()))?;
+        tx.commit()
+            .map_err(|e| JournalError::Other(e.to_string()))?;
         Ok(None)
     }
 
     pub fn complete(&self, key: &str, code: u16, payload: &Value) -> Result<(), JournalError> {
         let db = Self::connect(&self.path)?;
-        let body = serde_json::to_string(payload).map_err(|e| JournalError::Other(e.to_string()))?;
+        let body =
+            serde_json::to_string(payload).map_err(|e| JournalError::Other(e.to_string()))?;
         db.execute(
             "UPDATE operations SET state='done', code=?1, response=?2 WHERE key=?3 AND state='started'",
             params![code as i64, body, key],
@@ -170,7 +182,8 @@ impl Journal {
 
     pub fn reject(&self, key: &str, code: u16, payload: &Value) -> Result<(), JournalError> {
         let db = Self::connect(&self.path)?;
-        let body = serde_json::to_string(payload).map_err(|e| JournalError::Other(e.to_string()))?;
+        let body =
+            serde_json::to_string(payload).map_err(|e| JournalError::Other(e.to_string()))?;
         db.execute(
             "UPDATE operations SET state='rejected', code=?1, response=?2 WHERE key=?3 AND state='started'",
             params![code as i64, body, key],
@@ -231,7 +244,8 @@ impl Journal {
             )
             .map_err(|e| JournalError::Other(e.to_string()))?;
         }
-        tx.commit().map_err(|e| JournalError::Other(e.to_string()))?;
+        tx.commit()
+            .map_err(|e| JournalError::Other(e.to_string()))?;
         Ok(subject)
     }
 }
@@ -247,7 +261,10 @@ mod tests {
         let j = Journal::open(dir.path().join("test.db")).unwrap();
 
         assert!(j.begin("k1", "tmdb:100").unwrap().is_none());
-        assert!(matches!(j.check_subject("tmdb:100"), Err(JournalError::OutcomeUnknown)));
+        assert!(matches!(
+            j.check_subject("tmdb:100"),
+            Err(JournalError::OutcomeUnknown)
+        ));
         assert_eq!(j.list_started().unwrap().len(), 1);
 
         j.abandon("k1").unwrap();
@@ -259,7 +276,10 @@ mod tests {
             j.check_sonarr_identity(42, None),
             Err(JournalError::OutcomeUnknown)
         ));
-        assert_eq!(j.clear_started("k2").unwrap().as_deref(), Some("sonarr:new:42:abc"));
+        assert_eq!(
+            j.clear_started("k2").unwrap().as_deref(),
+            Some("sonarr:new:42:abc")
+        );
         assert!(j.check_sonarr_identity(42, None).is_ok());
     }
 
@@ -274,8 +294,12 @@ mod tests {
         assert_eq!(replayed, Some((201, json!({"id": 7}))));
 
         assert!(j.begin("k_err", "tmdb:2").unwrap().is_none());
-        j.reject("k_err", 400, &json!({"error": "upstream rejected"})).unwrap();
+        j.reject("k_err", 400, &json!({"error": "upstream rejected"}))
+            .unwrap();
         let replayed_err = j.begin("k_err", "tmdb:2").unwrap();
-        assert_eq!(replayed_err, Some((400, json!({"error": "upstream rejected"}))));
+        assert_eq!(
+            replayed_err,
+            Some((400, json!({"error": "upstream rejected"})))
+        );
     }
 }

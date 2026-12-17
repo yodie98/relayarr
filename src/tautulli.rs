@@ -4,13 +4,13 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use axum::Json;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use regex::Regex;
 use reqwest::Client;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::actions::is_allowed_in;
 use crate::settings_store::SettingsStore;
@@ -99,7 +99,13 @@ impl TautulliAdapter {
         }
     }
 
-    pub async fn handle(&self, method: Method, uri: Uri, headers: HeaderMap, body_bytes: Bytes) -> Response {
+    pub async fn handle(
+        &self,
+        method: Method,
+        uri: Uri,
+        headers: HeaderMap,
+        body_bytes: Bytes,
+    ) -> Response {
         let raw_query = uri.query().unwrap_or("");
         let pairs: Vec<(String, String)> = url::form_urlencoded::parse(raw_query.as_bytes())
             .map(|(k, v)| (k.into_owned(), v.into_owned()))

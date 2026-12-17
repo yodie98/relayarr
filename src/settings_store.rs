@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use url::Url;
 
 use crate::actions::{catalog_for, find_spec, validate_actions_patch};
@@ -62,7 +62,10 @@ fn is_key_field(field: &str) -> bool {
 }
 
 fn is_runtime_number(field: &str) -> bool {
-    matches!(field, "radarr_timeout" | "sonarr_timeout" | "tautulli_timeout")
+    matches!(
+        field,
+        "radarr_timeout" | "sonarr_timeout" | "tautulli_timeout"
+    )
 }
 
 fn validate_key(field: &str, value: &str) -> Result<(), String> {
@@ -145,8 +148,8 @@ pub fn validate_patch(patch: &Value) -> Result<(), String> {
                 .as_object()
                 .ok_or_else(|| "services must be an object".to_string())?;
             for (name, fields) in svcs {
-                let allowed = service_fields(name)
-                    .ok_or_else(|| format!("unknown service '{name}'"))?;
+                let allowed =
+                    service_fields(name).ok_or_else(|| format!("unknown service '{name}'"))?;
                 let fobj = fields
                     .as_object()
                     .ok_or_else(|| format!("services.{name} must be an object"))?;
@@ -196,10 +199,13 @@ pub fn validate_patch(patch: &Value) -> Result<(), String> {
                         }
                     }
                     "to" => {
-                        let arr = value
-                            .as_array()
-                            .ok_or_else(|| "smtp.to must be a list of email addresses".to_string())?;
-                        if !arr.iter().all(|x| x.as_str().is_some_and(|s| s.contains('@'))) {
+                        let arr = value.as_array().ok_or_else(|| {
+                            "smtp.to must be a list of email addresses".to_string()
+                        })?;
+                        if !arr
+                            .iter()
+                            .all(|x| x.as_str().is_some_and(|s| s.contains('@')))
+                        {
                             return Err("smtp.to must be a list of email addresses".to_string());
                         }
                     }
@@ -306,13 +312,15 @@ pub fn validate_patch(patch: &Value) -> Result<(), String> {
                     "admin_key" => {
                         let s = value.as_str().unwrap_or("");
                         if s.len() < 16 {
-                            return Err("admin.admin_key must be at least 16 characters".to_string());
+                            return Err(
+                                "admin.admin_key must be at least 16 characters".to_string()
+                            );
                         }
                     }
                     "oidc_provider" => {
-                        let s = value
-                            .as_str()
-                            .ok_or_else(|| "admin.oidc_provider must be a known provider id".to_string())?;
+                        let s = value.as_str().ok_or_else(|| {
+                            "admin.oidc_provider must be a known provider id".to_string()
+                        })?;
                         if !matches!(
                             s,
                             "" | "pocket-id"
@@ -324,14 +332,19 @@ pub fn validate_patch(patch: &Value) -> Result<(), String> {
                                 | "auth0"
                                 | "generic"
                         ) {
-                            return Err("admin.oidc_provider must be a known provider id".to_string());
+                            return Err(
+                                "admin.oidc_provider must be a known provider id".to_string()
+                            );
                         }
                     }
                     "session_epoch" => {
-                        let e = as_strict_i64(Some(value))
-                            .ok_or_else(|| "admin.session_epoch must be a non-negative integer".to_string())?;
+                        let e = as_strict_i64(Some(value)).ok_or_else(|| {
+                            "admin.session_epoch must be a non-negative integer".to_string()
+                        })?;
                         if !(0..=1_000_000).contains(&e) {
-                            return Err("admin.session_epoch must be a non-negative integer".to_string());
+                            return Err(
+                                "admin.session_epoch must be a non-negative integer".to_string()
+                            );
                         }
                     }
                     "oidc_issuer"
@@ -346,14 +359,17 @@ pub fn validate_patch(patch: &Value) -> Result<(), String> {
                             return Err(format!("admin.{field} must be a string"));
                         }
                         if field == "oidc_issuer" && !s.trim().is_empty() {
-                            let u = Url::parse(s)
-                                .map_err(|_| "admin.oidc_issuer must be a clean https URL".to_string())?;
+                            let u = Url::parse(s).map_err(|_| {
+                                "admin.oidc_issuer must be a clean https URL".to_string()
+                            })?;
                             if u.scheme() != "https"
                                 || u.host_str().is_none()
                                 || u.query().is_some()
                                 || u.fragment().is_some()
                             {
-                                return Err("admin.oidc_issuer must be a clean https URL".to_string());
+                                return Err(
+                                    "admin.oidc_issuer must be a clean https URL".to_string()
+                                );
                             }
                         }
                     }
@@ -383,7 +399,10 @@ pub fn validate_patch(patch: &Value) -> Result<(), String> {
                         validate_app_url(s)?;
                     }
                 } else if !s.trim().is_empty() && s.trim().len() < 16 {
-                    return Err("seerr.api_key must be at least 16 characters (or null to clear)".to_string());
+                    return Err(
+                        "seerr.api_key must be at least 16 characters (or null to clear)"
+                            .to_string(),
+                    );
                 }
             }
         }
@@ -405,7 +424,10 @@ pub fn validate_patch(patch: &Value) -> Result<(), String> {
                     .as_str()
                     .ok_or_else(|| "gateway.seerr_key must be a string or null".to_string())?;
                 if !s.trim().is_empty() && s.trim().len() < 32 {
-                    return Err("gateway.seerr_key must be at least 32 characters (or null to clear)".to_string());
+                    return Err(
+                        "gateway.seerr_key must be at least 32 characters (or null to clear)"
+                            .to_string(),
+                    );
                 }
             }
         }
@@ -432,7 +454,12 @@ pub fn validate_patch(patch: &Value) -> Result<(), String> {
             for (field, value) in nobj {
                 if !matches!(
                     field.as_str(),
-                    "discord_url" | "ntfy_url" | "ntfy_topic" | "ntfy_token" | "webhook_url" | "events"
+                    "discord_url"
+                        | "ntfy_url"
+                        | "ntfy_topic"
+                        | "ntfy_token"
+                        | "webhook_url"
+                        | "events"
                 ) {
                     return Err(format!("unknown notifications field '{field}'"));
                 }
@@ -454,9 +481,9 @@ pub fn validate_patch(patch: &Value) -> Result<(), String> {
                         }
                     }
                     "discord_url" | "ntfy_url" | "webhook_url" => {
-                        let s = value
-                            .as_str()
-                            .ok_or_else(|| format!("notifications.{field} must be a string or null"))?;
+                        let s = value.as_str().ok_or_else(|| {
+                            format!("notifications.{field} must be a string or null")
+                        })?;
                         if !s.trim().is_empty() {
                             validate_app_url(s)?;
                         }
@@ -494,7 +521,9 @@ fn merge_loaded(raw: &Map<String, Value>) -> Value {
     }
 
     if let Some(smtp) = raw.get("smtp").and_then(|v| v.as_object()) {
-        for k in ["host", "port", "username", "password", "from", "to", "starttls"] {
+        for k in [
+            "host", "port", "username", "password", "from", "to", "starttls",
+        ] {
             if let Some(v) = smtp.get(k) {
                 data["smtp"][k] = v.clone();
             }
@@ -514,20 +543,24 @@ fn merge_loaded(raw: &Map<String, Value>) -> Value {
     if let Some(roots) = raw.get("roots").and_then(|v| v.as_object()) {
         for name in ["radarr", "sonarr"] {
             if let Some(arr) = roots.get(name).and_then(|v| v.as_array()) {
-                let list: Vec<Value> = arr
-                    .iter()
-                    .filter(|x| x.is_string())
-                    .cloned()
-                    .collect();
+                let list: Vec<Value> = arr.iter().filter(|x| x.is_string()).cloned().collect();
                 data["roots"][name] = Value::Array(list);
             }
         }
     }
 
     if let Some(seerr) = raw.get("seerr").and_then(|v| v.as_object()) {
-        if let Some(u) = seerr.get("url").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        if let Some(u) = seerr
+            .get("url")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
             data["seerr"]["url"] = Value::String(u.to_string());
-        } else if let Some(host) = seerr.get("host").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        } else if let Some(host) = seerr
+            .get("host")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
             let ssl = seerr.get("use_ssl").and_then(|v| v.as_bool()) != Some(false);
             let default_port = if ssl { 443 } else { 80 };
             let port = as_strict_i64(seerr.get("port")).unwrap_or(default_port);
@@ -653,7 +686,13 @@ fn merge_loaded(raw: &Map<String, Value>) -> Value {
     }
 
     if let Some(rn) = raw.get("notifications").and_then(|v| v.as_object()) {
-        for k in ["discord_url", "ntfy_url", "ntfy_topic", "ntfy_token", "webhook_url"] {
+        for k in [
+            "discord_url",
+            "ntfy_url",
+            "ntfy_topic",
+            "ntfy_token",
+            "webhook_url",
+        ] {
             if let Some(s) = rn.get(k).and_then(|v| v.as_str()) {
                 data["notifications"][k] = Value::String(s.to_string());
             }
@@ -934,7 +973,8 @@ impl SettingsStore {
                 match field.as_str() {
                     "events" => {
                         if value.is_null() {
-                            new["notifications"]["events"] = defaults["notifications"]["events"].clone();
+                            new["notifications"]["events"] =
+                                defaults["notifications"]["events"].clone();
                         } else if let Some(eobj) = value.as_object() {
                             for (ek, ev) in eobj {
                                 new["notifications"]["events"][ek] = ev.clone();
@@ -991,13 +1031,19 @@ impl SettingsStore {
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
                 .unwrap_or(saved_url);
-            let saved_key = saved.get("backend_key").and_then(|v| v.as_str()).unwrap_or("");
+            let saved_key = saved
+                .get("backend_key")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             let eff_key = eff
                 .and_then(|e| e.get("backend_key"))
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
                 .unwrap_or(saved_key);
-            let saved_ck = saved.get("caller_key").and_then(|v| v.as_str()).unwrap_or("");
+            let saved_ck = saved
+                .get("caller_key")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             let eff_ck = eff
                 .and_then(|e| e.get("caller_key"))
                 .and_then(|v| v.as_str())
@@ -1023,19 +1069,43 @@ impl SettingsStore {
 
         let smtp = &data["smtp"];
         let notif = &data["notifications"];
-        let discord_url = notif.get("discord_url").and_then(|v| v.as_str()).unwrap_or("");
+        let discord_url = notif
+            .get("discord_url")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         let ntfy_url = notif.get("ntfy_url").and_then(|v| v.as_str()).unwrap_or("");
-        let ntfy_topic = notif.get("ntfy_topic").and_then(|v| v.as_str()).unwrap_or("");
-        let ntfy_token = notif.get("ntfy_token").and_then(|v| v.as_str()).unwrap_or("");
-        let webhook_url = notif.get("webhook_url").and_then(|v| v.as_str()).unwrap_or("");
-        let app_url = data["app"].get("url").and_then(|v| v.as_str()).unwrap_or("");
+        let ntfy_topic = notif
+            .get("ntfy_topic")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let ntfy_token = notif
+            .get("ntfy_token")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let webhook_url = notif
+            .get("webhook_url")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let app_url = data["app"]
+            .get("url")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         let service_url = data["app"]
             .get("service_url")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        let seerr_url = data["seerr"].get("url").and_then(|v| v.as_str()).unwrap_or("");
-        let seerr_key = data["seerr"].get("api_key").and_then(|v| v.as_str()).unwrap_or("");
-        let gw_seerr_key = data["gateway"].get("seerr_key").and_then(|v| v.as_str()).unwrap_or("");
+        let seerr_url = data["seerr"]
+            .get("url")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let seerr_key = data["seerr"]
+            .get("api_key")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let gw_seerr_key = data["gateway"]
+            .get("seerr_key")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
 
         let mut view = json!({
             "services": Value::Object(services),

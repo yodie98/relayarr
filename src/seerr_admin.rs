@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 use chrono::DateTime;
 use regex::Regex;
 use reqwest::Method;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 use crate::metadata::build_http_client;
@@ -40,10 +40,18 @@ impl SeerrAdminClient {
         }
     }
 
-    async fn raw(&self, method: Method, path: &str, body: Option<&Value>, write: bool) -> Result<reqwest::Response, SeerrApiError> {
+    async fn raw(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        write: bool,
+    ) -> Result<reqwest::Response, SeerrApiError> {
         let client = build_http_client(self.timeout_secs);
         let url = format!("{}{}", self.base_url, path);
-        let mut req = client.request(method, &url).header("x-api-key", &self.api_key);
+        let mut req = client
+            .request(method, &url)
+            .header("x-api-key", &self.api_key);
         {
             let cookies = self.cookies.lock().await;
             if write {
@@ -91,10 +99,17 @@ impl SeerrAdminClient {
         if self.cookies.lock().await.contains_key("XSRF-TOKEN") {
             return;
         }
-        let _ = self.raw(Method::GET, "/api/v1/settings/public", None, false).await;
+        let _ = self
+            .raw(Method::GET, "/api/v1/settings/public", None, false)
+            .await;
     }
 
-    async fn request(&self, method: Method, path: &str, body: Option<&Value>) -> Result<Value, SeerrApiError> {
+    async fn request(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, SeerrApiError> {
         let write = method != Method::GET;
         if write {
             self.prime_csrf().await;
@@ -131,15 +146,18 @@ impl SeerrAdminClient {
     }
 
     pub async fn list_radarr(&self) -> Result<Value, SeerrApiError> {
-        self.request(Method::GET, "/api/v1/settings/radarr", None).await
+        self.request(Method::GET, "/api/v1/settings/radarr", None)
+            .await
     }
 
     pub async fn list_sonarr(&self) -> Result<Value, SeerrApiError> {
-        self.request(Method::GET, "/api/v1/settings/sonarr", None).await
+        self.request(Method::GET, "/api/v1/settings/sonarr", None)
+            .await
     }
 
     pub async fn get_tautulli(&self) -> Result<Value, SeerrApiError> {
-        self.request(Method::GET, "/api/v1/settings/tautulli", None).await
+        self.request(Method::GET, "/api/v1/settings/tautulli", None)
+            .await
     }
 
     pub async fn list_requests(&self, take: usize) -> Result<Vec<Value>, SeerrApiError> {
@@ -254,8 +272,10 @@ pub fn match_seerr_request<'a>(event: &Value, requests: &'a [Value]) -> Option<&
                 continue;
             }
         }
-        let tmdb_match = tmdb_id.is_some_and(|id| media.get("tmdbId").and_then(|v| v.as_i64()) == Some(id));
-        let tvdb_match = tvdb_id.is_some_and(|id| media.get("tvdbId").and_then(|v| v.as_i64()) == Some(id));
+        let tmdb_match =
+            tmdb_id.is_some_and(|id| media.get("tmdbId").and_then(|v| v.as_i64()) == Some(id));
+        let tvdb_match =
+            tvdb_id.is_some_and(|id| media.get("tvdbId").and_then(|v| v.as_i64()) == Some(id));
         if !tmdb_match && !tvdb_match {
             continue;
         }

@@ -12,7 +12,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use reqwest::{Client, Method};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::metadata::build_http_client;
@@ -57,7 +57,10 @@ impl McpClient {
         if let Some(b) = body {
             req = req.json(b);
         }
-        let resp = req.send().await.map_err(|e| format!("Relayarr API request error: {e}"))?;
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| format!("Relayarr API request error: {e}"))?;
         let status = resp.status().as_u16();
         let text = resp.text().await.unwrap_or_default();
         if status >= 400 {
@@ -120,81 +123,270 @@ fn tool_def(
 
 pub fn tools_list() -> Vec<Value> {
     vec![
-        tool_def("relayarr_status", "Gateway status: operation counts, 7d activity summary, rules count, notification config.", json!({}), &[], true, false),
-        tool_def("relayarr_setup_check", "Run the setup checklist: backend connectivity/auth, profiles, roots, baseline, policy, rules validity.", json!({}), &[], true, false),
-        tool_def("relayarr_audit", "Query the audit log. kind: success|denied|auth-failed|admin-*; caller: radarr|sonarr|tautulli|admin|unknown; q: text search.", json!({
-            "kind": {"type": "string"},
-            "method": {"type": "string"},
-            "caller": {"type": "string"},
-            "q": {"type": "string"},
-            "limit": {"type": "integer", "default": 100}
-        }), &[], true, false),
-        tool_def("relayarr_settings_get", "Get masked effective settings: service URLs/keys (fingerprints only), SMTP, runtime, roots, profiles, admin/OIDC summary.", json!({}), &[], true, false),
-        tool_def("relayarr_settings_save", "Save a settings patch (live hot-reloaded immediately). Null clears a field, omitted keeps it, and an empty string keeps secrets and notification URLs.", json!({
-            "patch": {"type": "object"}
-        }), &["patch"], false, false),
-        tool_def("relayarr_settings_test", "Test a service connection (radarr|sonarr|tautulli|seerr|tmdb) without saving.", json!({
-            "service": {"type": "string"},
-            "url": {"type": "string"},
-            "key": {"type": "string"}
-        }), &["service"], true, false),
-        tool_def("relayarr_reload_gateway", "Hot-reload the gateway runtime in place.", json!({}), &[], false, true),
-        tool_def("relayarr_restart_gateway", "Alias for relayarr_reload_gateway (hot-reloads the gateway runtime in place).", json!({}), &[], false, true),
-        tool_def("relayarr_rules_list", "List visual upgrade rules for a service (radarr|sonarr).", json!({
-            "service": {"type": "string"}
-        }), &["service"], true, false),
-        tool_def("relayarr_rule_create", "Create one visual rule.", json!({
-            "rule": {"type": "object"}
-        }), &["rule"], false, false),
-        tool_def("relayarr_rule_update", "Update one visual rule in place by id.", json!({
-            "rule_id": {"type": "string"},
-            "rule": {"type": "object"}
-        }), &["rule_id", "rule"], false, false),
-        tool_def("relayarr_rule_delete", "Delete a visual rule by id.", json!({
-            "rule_id": {"type": "string"}
-        }), &["rule_id"], false, true),
-        tool_def("relayarr_rules_replace", "Replace all rules for a service (radarr|sonarr).", json!({
-            "service": {"type": "string"},
-            "rules": {"type": "array"}
-        }), &["service", "rules"], false, false),
-        tool_def("relayarr_preview", "Read-only decision trace: for radarr pass tmdb_id, for sonarr pass tvdb_id.", json!({
-            "service": {"type": "string"},
-            "tmdb_id": {"type": "integer"},
-            "tvdb_id": {"type": "integer"}
-        }), &["service"], true, false),
-        tool_def("relayarr_profiles", "List valid quality profiles for radarr|sonarr.", json!({
-            "service": {"type": "string"}
-        }), &["service"], true, false),
-        tool_def("relayarr_search_person", "Cast and director names are typed into the rule. This search returns no results.", json!({
-            "q": {"type": "string"}
-        }), &["q"], true, false),
-        tool_def("relayarr_search_company", "Studio names are typed into the rule. This search returns no results.", json!({
-            "q": {"type": "string"}
-        }), &["q"], true, false),
-        tool_def("relayarr_search_series", "Search series by title via Sonarr lookup (returns TVDB ids).", json!({
-            "q": {"type": "string"}
-        }), &["q"], true, false),
-        tool_def("relayarr_search_movie", "Search movies by title via Radarr lookup (returns TMDB ids).", json!({
-            "q": {"type": "string"}
-        }), &["q"], true, false),
-        tool_def("relayarr_notify_test", "Send a test notification using the currently running configuration.", json!({}), &[], false, false),
-        tool_def("relayarr_change_password", "Set or change the admin password. When a local password exists, current_password must match it. When none is set, any authenticated full admin may set the first one and current_password is ignored.", json!({
-            "current_password": {"type": "string"},
-            "new_password": {"type": "string"}
-        }), &["current_password", "new_password"], false, true),
-        tool_def("relayarr_api_key_list", "List named API keys (masked fingerprints, access level, last used).", json!({}), &[], true, false),
-        tool_def("relayarr_api_key_create", "Create a named API key (access: full|read). Plaintext key is returned once.", json!({
-            "name": {"type": "string", "default": "MCP key"},
-            "access": {"type": "string", "default": "full"}
-        }), &[], false, false),
-        tool_def("relayarr_api_key_rotate", "Roll an API key by id.", json!({
-            "key_id": {"type": "string"}
-        }), &["key_id"], false, false),
-        tool_def("relayarr_api_key_revoke", "Revoke an API key by id.", json!({
-            "key_id": {"type": "string"}
-        }), &["key_id"], false, true),
-        tool_def("relayarr_api_key_current", "Show the masked record of the API key this MCP client authenticated with.", json!({}), &[], true, false),
-        tool_def("relayarr_api_key_rotate_current", "Roll the API key this client authenticated with.", json!({}), &[], false, false),
+        tool_def(
+            "relayarr_status",
+            "Gateway status: operation counts, 7d activity summary, rules count, notification config.",
+            json!({}),
+            &[],
+            true,
+            false,
+        ),
+        tool_def(
+            "relayarr_setup_check",
+            "Run the setup checklist: backend connectivity/auth, profiles, roots, baseline, policy, rules validity.",
+            json!({}),
+            &[],
+            true,
+            false,
+        ),
+        tool_def(
+            "relayarr_audit",
+            "Query the audit log. kind: success|denied|auth-failed|admin-*; caller: radarr|sonarr|tautulli|admin|unknown; q: text search.",
+            json!({
+                "kind": {"type": "string"},
+                "method": {"type": "string"},
+                "caller": {"type": "string"},
+                "q": {"type": "string"},
+                "limit": {"type": "integer", "default": 100}
+            }),
+            &[],
+            true,
+            false,
+        ),
+        tool_def(
+            "relayarr_settings_get",
+            "Get masked effective settings: service URLs/keys (fingerprints only), SMTP, runtime, roots, profiles, admin/OIDC summary.",
+            json!({}),
+            &[],
+            true,
+            false,
+        ),
+        tool_def(
+            "relayarr_settings_save",
+            "Save a settings patch (live hot-reloaded immediately). Null clears a field, omitted keeps it, and an empty string keeps secrets and notification URLs.",
+            json!({
+                "patch": {"type": "object"}
+            }),
+            &["patch"],
+            false,
+            false,
+        ),
+        tool_def(
+            "relayarr_settings_test",
+            "Test a service connection (radarr|sonarr|tautulli|seerr|tmdb) without saving.",
+            json!({
+                "service": {"type": "string"},
+                "url": {"type": "string"},
+                "key": {"type": "string"}
+            }),
+            &["service"],
+            true,
+            false,
+        ),
+        tool_def(
+            "relayarr_reload_gateway",
+            "Hot-reload the gateway runtime in place.",
+            json!({}),
+            &[],
+            false,
+            true,
+        ),
+        tool_def(
+            "relayarr_restart_gateway",
+            "Alias for relayarr_reload_gateway (hot-reloads the gateway runtime in place).",
+            json!({}),
+            &[],
+            false,
+            true,
+        ),
+        tool_def(
+            "relayarr_rules_list",
+            "List visual upgrade rules for a service (radarr|sonarr).",
+            json!({
+                "service": {"type": "string"}
+            }),
+            &["service"],
+            true,
+            false,
+        ),
+        tool_def(
+            "relayarr_rule_create",
+            "Create one visual rule.",
+            json!({
+                "rule": {"type": "object"}
+            }),
+            &["rule"],
+            false,
+            false,
+        ),
+        tool_def(
+            "relayarr_rule_update",
+            "Update one visual rule in place by id.",
+            json!({
+                "rule_id": {"type": "string"},
+                "rule": {"type": "object"}
+            }),
+            &["rule_id", "rule"],
+            false,
+            false,
+        ),
+        tool_def(
+            "relayarr_rule_delete",
+            "Delete a visual rule by id.",
+            json!({
+                "rule_id": {"type": "string"}
+            }),
+            &["rule_id"],
+            false,
+            true,
+        ),
+        tool_def(
+            "relayarr_rules_replace",
+            "Replace all rules for a service (radarr|sonarr).",
+            json!({
+                "service": {"type": "string"},
+                "rules": {"type": "array"}
+            }),
+            &["service", "rules"],
+            false,
+            false,
+        ),
+        tool_def(
+            "relayarr_preview",
+            "Read-only decision trace: for radarr pass tmdb_id, for sonarr pass tvdb_id.",
+            json!({
+                "service": {"type": "string"},
+                "tmdb_id": {"type": "integer"},
+                "tvdb_id": {"type": "integer"}
+            }),
+            &["service"],
+            true,
+            false,
+        ),
+        tool_def(
+            "relayarr_profiles",
+            "List valid quality profiles for radarr|sonarr.",
+            json!({
+                "service": {"type": "string"}
+            }),
+            &["service"],
+            true,
+            false,
+        ),
+        tool_def(
+            "relayarr_search_person",
+            "Cast and director names are typed into the rule. This search returns no results.",
+            json!({
+                "q": {"type": "string"}
+            }),
+            &["q"],
+            true,
+            false,
+        ),
+        tool_def(
+            "relayarr_search_company",
+            "Studio names are typed into the rule. This search returns no results.",
+            json!({
+                "q": {"type": "string"}
+            }),
+            &["q"],
+            true,
+            false,
+        ),
+        tool_def(
+            "relayarr_search_series",
+            "Search series by title via Sonarr lookup (returns TVDB ids).",
+            json!({
+                "q": {"type": "string"}
+            }),
+            &["q"],
+            true,
+            false,
+        ),
+        tool_def(
+            "relayarr_search_movie",
+            "Search movies by title via Radarr lookup (returns TMDB ids).",
+            json!({
+                "q": {"type": "string"}
+            }),
+            &["q"],
+            true,
+            false,
+        ),
+        tool_def(
+            "relayarr_notify_test",
+            "Send a test notification using the currently running configuration.",
+            json!({}),
+            &[],
+            false,
+            false,
+        ),
+        tool_def(
+            "relayarr_change_password",
+            "Set or change the admin password. When a local password exists, current_password must match it. When none is set, any authenticated full admin may set the first one and current_password is ignored.",
+            json!({
+                "current_password": {"type": "string"},
+                "new_password": {"type": "string"}
+            }),
+            &["current_password", "new_password"],
+            false,
+            true,
+        ),
+        tool_def(
+            "relayarr_api_key_list",
+            "List named API keys (masked fingerprints, access level, last used).",
+            json!({}),
+            &[],
+            true,
+            false,
+        ),
+        tool_def(
+            "relayarr_api_key_create",
+            "Create a named API key (access: full|read). Plaintext key is returned once.",
+            json!({
+                "name": {"type": "string", "default": "MCP key"},
+                "access": {"type": "string", "default": "full"}
+            }),
+            &[],
+            false,
+            false,
+        ),
+        tool_def(
+            "relayarr_api_key_rotate",
+            "Roll an API key by id.",
+            json!({
+                "key_id": {"type": "string"}
+            }),
+            &["key_id"],
+            false,
+            false,
+        ),
+        tool_def(
+            "relayarr_api_key_revoke",
+            "Revoke an API key by id.",
+            json!({
+                "key_id": {"type": "string"}
+            }),
+            &["key_id"],
+            false,
+            true,
+        ),
+        tool_def(
+            "relayarr_api_key_current",
+            "Show the masked record of the API key this MCP client authenticated with.",
+            json!({}),
+            &[],
+            true,
+            false,
+        ),
+        tool_def(
+            "relayarr_api_key_rotate_current",
+            "Roll the API key this client authenticated with.",
+            json!({}),
+            &[],
+            false,
+            false,
+        ),
     ]
 }
 
@@ -209,8 +401,16 @@ async fn call_tool(
     let k = presented_token;
 
     match name {
-        "relayarr_status" => client.request(Method::GET, "/admin/api/status", None, None, k).await,
-        "relayarr_setup_check" => client.request(Method::GET, "/admin/api/setup-check", None, None, k).await,
+        "relayarr_status" => {
+            client
+                .request(Method::GET, "/admin/api/status", None, None, k)
+                .await
+        }
+        "relayarr_setup_check" => {
+            client
+                .request(Method::GET, "/admin/api/setup-check", None, None, k)
+                .await
+        }
         "relayarr_audit" => {
             let mut params = Vec::new();
             let limit = args.get("limit").and_then(|v| v.as_i64()).unwrap_or(100);
@@ -221,12 +421,22 @@ async fn call_tool(
                     params.push((key.to_string(), v.to_string()));
                 }
             }
-            client.request(Method::GET, "/admin/api/audit", None, Some(&params), k).await
+            client
+                .request(Method::GET, "/admin/api/audit", None, Some(&params), k)
+                .await
         }
-        "relayarr_settings_get" => client.request(Method::GET, "/admin/api/settings", None, None, k).await,
+        "relayarr_settings_get" => {
+            client
+                .request(Method::GET, "/admin/api/settings", None, None, k)
+                .await
+        }
         "relayarr_settings_save" => {
-            let patch = args.get("patch").ok_or_else(|| "patch required".to_string())?;
-            client.request(Method::PUT, "/admin/api/settings", Some(patch), None, k).await
+            let patch = args
+                .get("patch")
+                .ok_or_else(|| "patch required".to_string())?;
+            client
+                .request(Method::PUT, "/admin/api/settings", Some(patch), None, k)
+                .await
         }
         "relayarr_settings_test" => {
             let mut body = json!({ "service": s("service") });
@@ -236,30 +446,66 @@ async fn call_tool(
             if !s("key").is_empty() {
                 body["key"] = Value::String(s("key").to_string());
             }
-            client.request(Method::POST, "/admin/api/settings/test", Some(&body), None, k).await
+            client
+                .request(
+                    Method::POST,
+                    "/admin/api/settings/test",
+                    Some(&body),
+                    None,
+                    k,
+                )
+                .await
         }
         "relayarr_reload_gateway" | "relayarr_restart_gateway" => {
-            client.request(Method::POST, "/admin/api/system/restart", Some(&json!({})), None, k).await
+            client
+                .request(
+                    Method::POST,
+                    "/admin/api/system/restart",
+                    Some(&json!({})),
+                    None,
+                    k,
+                )
+                .await
         }
         "relayarr_rules_list" => {
             let params = vec![("service".to_string(), s("service").to_string())];
-            client.request(Method::GET, "/admin/api/rules", None, Some(&params), k).await
+            client
+                .request(Method::GET, "/admin/api/rules", None, Some(&params), k)
+                .await
         }
         "relayarr_rule_create" => {
-            let rule = args.get("rule").ok_or_else(|| "rule required".to_string())?;
-            client.request(Method::POST, "/admin/api/rules", Some(rule), None, k).await
+            let rule = args
+                .get("rule")
+                .ok_or_else(|| "rule required".to_string())?;
+            client
+                .request(Method::POST, "/admin/api/rules", Some(rule), None, k)
+                .await
         }
         "relayarr_rule_update" => {
             let rid = s("rule_id");
-            let rule = args.get("rule").ok_or_else(|| "rule required".to_string())?;
+            let rule = args
+                .get("rule")
+                .ok_or_else(|| "rule required".to_string())?;
             client
-                .request(Method::PUT, &format!("/admin/api/rules/{rid}"), Some(rule), None, k)
+                .request(
+                    Method::PUT,
+                    &format!("/admin/api/rules/{rid}"),
+                    Some(rule),
+                    None,
+                    k,
+                )
                 .await
         }
         "relayarr_rule_delete" => {
             let rid = s("rule_id");
             client
-                .request(Method::DELETE, &format!("/admin/api/rules/{rid}"), None, None, k)
+                .request(
+                    Method::DELETE,
+                    &format!("/admin/api/rules/{rid}"),
+                    None,
+                    None,
+                    k,
+                )
                 .await
         }
         "relayarr_rules_replace" => {
@@ -283,42 +529,112 @@ async fn call_tool(
             if i("tvdb_id") > 0 {
                 body["tvdb_id"] = json!(i("tvdb_id"));
             }
-            client.request(Method::POST, "/admin/api/rules/preview", Some(&body), None, k).await
+            client
+                .request(
+                    Method::POST,
+                    "/admin/api/rules/preview",
+                    Some(&body),
+                    None,
+                    k,
+                )
+                .await
         }
         "relayarr_profiles" => {
             let params = vec![("service".to_string(), s("service").to_string())];
-            client.request(Method::GET, "/admin/api/profiles", None, Some(&params), k).await
+            client
+                .request(Method::GET, "/admin/api/profiles", None, Some(&params), k)
+                .await
         }
         "relayarr_search_person" => {
             let params = vec![("q".to_string(), s("q").to_string())];
-            client.request(Method::GET, "/admin/api/search/person", None, Some(&params), k).await
+            client
+                .request(
+                    Method::GET,
+                    "/admin/api/search/person",
+                    None,
+                    Some(&params),
+                    k,
+                )
+                .await
         }
         "relayarr_search_company" => {
             let params = vec![("q".to_string(), s("q").to_string())];
-            client.request(Method::GET, "/admin/api/search/company", None, Some(&params), k).await
+            client
+                .request(
+                    Method::GET,
+                    "/admin/api/search/company",
+                    None,
+                    Some(&params),
+                    k,
+                )
+                .await
         }
         "relayarr_search_series" => {
             let params = vec![("q".to_string(), s("q").to_string())];
-            client.request(Method::GET, "/admin/api/search/series", None, Some(&params), k).await
+            client
+                .request(
+                    Method::GET,
+                    "/admin/api/search/series",
+                    None,
+                    Some(&params),
+                    k,
+                )
+                .await
         }
         "relayarr_search_movie" => {
             let params = vec![("q".to_string(), s("q").to_string())];
-            client.request(Method::GET, "/admin/api/search/movie", None, Some(&params), k).await
+            client
+                .request(
+                    Method::GET,
+                    "/admin/api/search/movie",
+                    None,
+                    Some(&params),
+                    k,
+                )
+                .await
         }
         "relayarr_notify_test" => {
-            client.request(Method::POST, "/admin/api/notifications/test", Some(&json!({})), None, k).await
+            client
+                .request(
+                    Method::POST,
+                    "/admin/api/notifications/test",
+                    Some(&json!({})),
+                    None,
+                    k,
+                )
+                .await
         }
         "relayarr_change_password" => {
             let body = json!({
                 "current_password": s("current_password"),
                 "new_password": s("new_password"),
             });
-            client.request(Method::POST, "/admin/api/settings/password", Some(&body), None, k).await
+            client
+                .request(
+                    Method::POST,
+                    "/admin/api/settings/password",
+                    Some(&body),
+                    None,
+                    k,
+                )
+                .await
         }
-        "relayarr_api_key_list" => client.request(Method::GET, "/admin/api/api-keys", None, None, k).await,
+        "relayarr_api_key_list" => {
+            client
+                .request(Method::GET, "/admin/api/api-keys", None, None, k)
+                .await
+        }
         "relayarr_api_key_create" => {
-            let name = if s("name").is_empty() { "MCP key" } else { s("name") };
-            let access = if s("access").is_empty() { "full" } else { s("access") };
+            let name = if s("name").is_empty() {
+                "MCP key"
+            } else {
+                s("name")
+            };
+            let access = if s("access").is_empty() {
+                "full"
+            } else {
+                s("access")
+            };
             client
                 .request(
                     Method::POST,
@@ -344,11 +660,19 @@ async fn call_tool(
         "relayarr_api_key_revoke" => {
             let kid = s("key_id");
             client
-                .request(Method::DELETE, &format!("/admin/api/api-keys/{kid}"), None, None, k)
+                .request(
+                    Method::DELETE,
+                    &format!("/admin/api/api-keys/{kid}"),
+                    None,
+                    None,
+                    k,
+                )
                 .await
         }
         "relayarr_api_key_current" => {
-            client.request(Method::GET, "/admin/api/api-keys/current", None, None, k).await
+            client
+                .request(Method::GET, "/admin/api/api-keys/current", None, None, k)
+                .await
         }
         "relayarr_api_key_rotate_current" => {
             let body = match presented_token {
@@ -356,7 +680,13 @@ async fn call_tool(
                 _ => json!({}),
             };
             client
-                .request(Method::POST, "/admin/api/api-keys/rotate-current", Some(&body), None, k)
+                .request(
+                    Method::POST,
+                    "/admin/api/api-keys/rotate-current",
+                    Some(&body),
+                    None,
+                    k,
+                )
                 .await
         }
         _ => Err(format!("Unknown tool: {name}")),
@@ -489,7 +819,10 @@ async fn http_healthz() -> Json<Value> {
     Json(json!({ "status": "ok" }))
 }
 
-pub(crate) fn admin_key_from_sources(key: Option<&str>, key_file: Option<&str>) -> Result<String, String> {
+pub(crate) fn admin_key_from_sources(
+    key: Option<&str>,
+    key_file: Option<&str>,
+) -> Result<String, String> {
     if let Some(k) = key.map(str::trim).filter(|s| !s.is_empty()) {
         return Ok(k.to_string());
     }

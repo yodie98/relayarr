@@ -5,13 +5,13 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use axum::Json;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use regex::Regex;
 use reqwest::Client;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
@@ -115,7 +115,9 @@ impl RadarrAdapter {
             || cfg.backend_key.len() < 32
             || ct_eq_str(&cfg.caller_key, &cfg.backend_key)
         {
-            return Err("Caller and backend credentials must be distinct, long secrets".to_string());
+            return Err(
+                "Caller and backend credentials must be distinct, long secrets".to_string(),
+            );
         }
         if !cfg.shared_caller_key.is_empty()
             && (cfg.shared_caller_key.len() < 32
@@ -142,7 +144,8 @@ impl RadarrAdapter {
             return Err("Unsupported minimum availability".to_string());
         }
         let journal = Journal::open(&cfg.state_path).map_err(|e| e.to_string())?;
-        let http_client = crate::util::build_service_http_client(&cfg.upstream_url, cfg.request_timeout)?;
+        let http_client =
+            crate::util::build_service_http_client(&cfg.upstream_url, cfg.request_timeout)?;
         Ok(Self {
             cfg,
             classifier,
@@ -172,12 +175,24 @@ impl RadarrAdapter {
         meta: AuditMeta,
     ) {
         if let Some(ref audit) = self.audit {
-            audit.record("success", route, method, "radarr", presented_key, subject, status, meta.clone());
+            audit.record(
+                "success",
+                route,
+                method,
+                "radarr",
+                presented_key,
+                subject,
+                status,
+                meta.clone(),
+            );
         }
         if meta.upgraded == Some(true) {
             if let Some(ref notifier) = self.notifier {
                 let title = meta.title.as_deref().unwrap_or(subject);
-                let prof = meta.profile_applied.as_deref().unwrap_or("upgraded profile");
+                let prof = meta
+                    .profile_applied
+                    .as_deref()
+                    .unwrap_or("upgraded profile");
                 let rname = meta.rule_name.as_deref().unwrap_or("rule");
                 let msg = format!(
                     "Radarr request upgraded to {prof} by rule '{rname}' (submitted: {}).",
@@ -206,7 +221,13 @@ impl RadarrAdapter {
         req
     }
 
-    pub async fn handle(&self, method: Method, uri: Uri, headers: HeaderMap, body_bytes: Bytes) -> Response {
+    pub async fn handle(
+        &self,
+        method: Method,
+        uri: Uri,
+        headers: HeaderMap,
+        body_bytes: Bytes,
+    ) -> Response {
         // 1. Credential extraction: exactly 1 credential across X-Api-Key + apikey query
         let raw_query = uri.query().unwrap_or("");
         let pairs: Vec<(String, String)> = url::form_urlencoded::parse(raw_query.as_bytes())
@@ -253,10 +274,8 @@ impl RadarrAdapter {
                 return json_err(StatusCode::BAD_REQUEST, "Request rejected");
             }
         }
-        let params: HashMap<String, String> = pairs
-            .into_iter()
-            .filter(|(k, _)| k != "apikey")
-            .collect();
+        let params: HashMap<String, String> =
+            pairs.into_iter().filter(|(k, _)| k != "apikey").collect();
 
         // 4. Route & action policy validation
         let m_str = method.as_str();
@@ -325,7 +344,13 @@ impl RadarrAdapter {
                     }
                 }
                 return self
-                    .forward_opt_in(reqwest::Method::DELETE, route, &params, None, &presented_key)
+                    .forward_opt_in(
+                        reqwest::Method::DELETE,
+                        route,
+                        &params,
+                        None,
+                        &presented_key,
+                    )
                     .await;
             }
             return json_err(StatusCode::FORBIDDEN, "Request rejected");
@@ -362,7 +387,10 @@ impl RadarrAdapter {
                     return json_err(StatusCode::BAD_REQUEST, "Request rejected");
                 }
             } else {
-                let tid: i64 = route.split_once('/').and_then(|(_, x)| x.parse().ok()).unwrap_or(0);
+                let tid: i64 = route
+                    .split_once('/')
+                    .and_then(|(_, x)| x.parse().ok())
+                    .unwrap_or(0);
                 if tobj.len() != 2
                     || !tobj.contains_key("id")
                     || !tobj.contains_key("label")
@@ -411,7 +439,8 @@ impl RadarrAdapter {
 
         if route == "command" {
             if body_obj.len() == 1
-                && body_obj.get("name").and_then(|v| v.as_str()) == Some("RefreshMonitoredDownloads")
+                && body_obj.get("name").and_then(|v| v.as_str())
+                    == Some("RefreshMonitoredDownloads")
             {
                 if !self.is_action_allowed("refresh_downloads") {
                     return json_err(StatusCode::FORBIDDEN, "Request rejected");
@@ -519,7 +548,10 @@ impl RadarrAdapter {
             if body_obj.get("monitored") != Some(&Value::Bool(true)) {
                 return json_err(StatusCode::BAD_REQUEST, "Request rejected");
             }
-            let rf = body_obj.get("rootFolderPath").and_then(|v| v.as_str()).unwrap_or("");
+            let rf = body_obj
+                .get("rootFolderPath")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             if !self.cfg.allowed_root_folders.iter().any(|r| r == rf) {
                 return json_err(StatusCode::BAD_REQUEST, "Request rejected");
             }
@@ -557,9 +589,7 @@ impl RadarrAdapter {
             let Some(opts) = body_obj.get("addOptions").and_then(|v| v.as_object()) else {
                 return json_err(StatusCode::BAD_REQUEST, "Request rejected");
             };
-            if opts.len() != 1
-                || !opts.get("searchForMovie").is_some_and(|v| v.is_boolean())
-            {
+            if opts.len() != 1 || !opts.get("searchForMovie").is_some_and(|v| v.is_boolean()) {
                 return json_err(StatusCode::BAD_REQUEST, "Request rejected");
             }
         }
@@ -602,7 +632,9 @@ impl RadarrAdapter {
             }
             if tobj.get("hasFile").and_then(|v| v.as_bool()) == Some(true)
                 || as_pos_i64(tobj.get("movieFileId")).is_some()
-                || tobj.get("movieFile").is_some_and(|v| !v.is_null() && v != &Value::Bool(false))
+                || tobj
+                    .get("movieFile")
+                    .is_some_and(|v| !v.is_null() && v != &Value::Bool(false))
             {
                 return json_err(StatusCode::CONFLICT, "Request rejected");
             }
@@ -613,7 +645,12 @@ impl RadarrAdapter {
                 .filter(|s| !s.is_empty())
                 .map(str::to_string)
                 .unwrap_or_else(|| parent_posix(path_s));
-            if !self.cfg.allowed_root_folders.iter().any(|r| r == &root_folder) {
+            if !self
+                .cfg
+                .allowed_root_folders
+                .iter()
+                .any(|r| r == &root_folder)
+            {
                 return json_err(StatusCode::CONFLICT, "Request rejected");
             }
             expected_target = Some(json!({
@@ -840,7 +877,10 @@ impl RadarrAdapter {
         let mut raw = Vec::new();
         while let Ok(Some(chunk)) = resp.chunk().await {
             if raw.len() + chunk.len() > limit {
-                return json_err(StatusCode::SERVICE_UNAVAILABLE, "Upstream response too large");
+                return json_err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Upstream response too large",
+                );
             }
             raw.extend_from_slice(&chunk);
         }
@@ -851,7 +891,10 @@ impl RadarrAdapter {
                         obj.insert("urlBase".into(), Value::String(String::new()));
                     }
                 }
-                return (StatusCode::from_u16(status).unwrap_or(StatusCode::OK), Json(payload))
+                return (
+                    StatusCode::from_u16(status).unwrap_or(StatusCode::OK),
+                    Json(payload),
+                )
                     .into_response();
             }
         }
@@ -940,16 +983,28 @@ impl RadarrAdapter {
                     .send()
                     .await
                 else {
-                    return json_err(StatusCode::SERVICE_UNAVAILABLE, "Movie identity unavailable");
+                    return json_err(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Movie identity unavailable",
+                    );
                 };
                 if resp.status().as_u16() != 200 {
-                    return json_err(StatusCode::SERVICE_UNAVAILABLE, "Movie identity unavailable");
+                    return json_err(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Movie identity unavailable",
+                    );
                 }
                 let Ok(mval) = resp.json::<Value>().await else {
-                    return json_err(StatusCode::SERVICE_UNAVAILABLE, "Movie identity unavailable");
+                    return json_err(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Movie identity unavailable",
+                    );
                 };
                 let Some(tid) = as_pos_i64(mval.get("tmdbId")) else {
-                    return json_err(StatusCode::SERVICE_UNAVAILABLE, "Movie identity unavailable");
+                    return json_err(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Movie identity unavailable",
+                    );
                 };
                 tmdb_id = tid;
                 movie = Some(mval);
@@ -1007,8 +1062,13 @@ impl RadarrAdapter {
                     .filter(|s| !s.is_empty())
                     .map(str::to_string)
                     .unwrap_or_else(|| parent_posix(path_s));
-                if !self.cfg.allowed_root_folders.iter().any(|r| r == &root_folder)
-                    || Some(root_folder.as_str()) != exp.get("rootFolderPath").and_then(|v| v.as_str())
+                if !self
+                    .cfg
+                    .allowed_root_folders
+                    .iter()
+                    .any(|r| r == &root_folder)
+                    || Some(root_folder.as_str())
+                        != exp.get("rootFolderPath").and_then(|v| v.as_str())
                     || parent_posix(path_s) != root_folder
                 {
                     return json_err(StatusCode::CONFLICT, "Fresh movie root mismatch");
@@ -1056,7 +1116,9 @@ impl RadarrAdapter {
                 }
             }
 
-            if let Err(JournalError::OutcomeUnknown) = self.journal.check_subject(&format!("tmdb:{tmdb_id}")) {
+            if let Err(JournalError::OutcomeUnknown) =
+                self.journal.check_subject(&format!("tmdb:{tmdb_id}"))
+            {
                 return json_err(
                     StatusCode::CONFLICT,
                     "Earlier acquisition outcome is uncertain; automatic retry blocked",
@@ -1071,7 +1133,9 @@ impl RadarrAdapter {
             };
 
             let baseline_profile = if route == "command" {
-                movie.as_ref().and_then(|m| as_pos_i64(m.get("qualityProfileId")))
+                movie
+                    .as_ref()
+                    .and_then(|m| as_pos_i64(m.get("qualityProfileId")))
             } else {
                 submitted_profile.or_else(|| as_pos_i64(body.get("qualityProfileId")))
             };
@@ -1152,11 +1216,8 @@ impl RadarrAdapter {
 
             decision_meta.rule_id = decision.rule_id.clone();
             decision_meta.rule_name = decision.rule_name.clone();
-            decision_meta.profile_submitted = baseline_profile.map(|bp| {
-                pmap.get(&bp)
-                    .cloned()
-                    .unwrap_or_else(|| format!("#{bp}"))
-            });
+            decision_meta.profile_submitted = baseline_profile
+                .map(|bp| pmap.get(&bp).cloned().unwrap_or_else(|| format!("#{bp}")));
             decision_meta.profile_applied = Some(
                 pmap.get(&target_profile)
                     .cloned()
@@ -1368,12 +1429,7 @@ impl RadarrAdapter {
         } else {
             reqwest::Method::PUT
         };
-        let mut upstream = match self
-            .upstream_request(req_m, route)
-            .json(&body)
-            .send()
-            .await
-        {
+        let mut upstream = match self.upstream_request(req_m, route).json(&body).send().await {
             Ok(resp) => resp,
             Err(e) => {
                 if e.is_connect() {
@@ -1393,7 +1449,10 @@ impl RadarrAdapter {
         if (200..300).contains(&status_code) {
             while let Ok(Some(chunk)) = upstream.chunk().await {
                 if raw.len() + chunk.len() > limit {
-                    return json_err(StatusCode::SERVICE_UNAVAILABLE, "Upstream response too large");
+                    return json_err(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Upstream response too large",
+                    );
                 }
                 raw.extend_from_slice(&chunk);
             }
@@ -1433,8 +1492,11 @@ impl RadarrAdapter {
                     .and_then(|v| v.as_str())
                     .map(str::to_string)
             });
-        decision_meta.tmdb_id = as_pos_i64(body.get("tmdbId"))
-            .or_else(|| expected_target.as_ref().and_then(|e| as_pos_i64(e.get("tmdbId"))));
+        decision_meta.tmdb_id = as_pos_i64(body.get("tmdbId")).or_else(|| {
+            expected_target
+                .as_ref()
+                .and_then(|e| as_pos_i64(e.get("tmdbId")))
+        });
         self.record_success(
             route,
             method,
