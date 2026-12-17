@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.2.11
 
 - **Status rows.** Settings → Status service headers highlight on hover again. Expanded check lines are unchanged.
 - **Read-only connection tests.** A read-only API key can test a saved Radarr, Sonarr, Tautulli, or Seerr target. A URL or API key in that request is rejected, and Relayarr does not call it.
