@@ -4254,25 +4254,52 @@ async fn ep_seerr_servers(
     if let Err(r) = require_auth(rt, &headers, &method).await {
         return r;
     }
-    let (mut url, mut key, _) = seerr_cfg(rt);
-    if method == Method::POST {
-        if let Ok(val) = serde_json::from_slice::<Value>(&body) {
-            if let Some(u) = val
-                .get("url")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                url = u.trim_end_matches('/').to_string();
-            }
-            if let Some(k) = val
-                .get("api_key")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-            {
-                key = k.to_string();
-            }
+    let (saved_url, saved_key, _) = seerr_cfg(rt);
+    let mut url = saved_url.clone();
+    let mut key = saved_key;
+    let mut url_changed = false;
+    let mut supplied_key = String::new();
+    if method == Method::POST && !body.is_empty() {
+        if body.len() > 4096 {
+            return json_err(StatusCode::BAD_REQUEST, "invalid json");
         }
+        let Ok(val) = parse_json_strict(&body) else {
+            return json_err(StatusCode::BAD_REQUEST, "invalid json");
+        };
+        if !val.is_object() {
+            return json_err(StatusCode::BAD_REQUEST, "invalid json");
+        }
+        let supplied_url = val
+            .get("url")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        supplied_key = val
+            .get("api_key")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        url_changed = !supplied_url.is_empty() && supplied_url != saved_url;
+        if !supplied_url.is_empty() {
+            url = supplied_url;
+        }
+    }
+    if !url.is_empty() {
+        url = match validate_app_url(&url) {
+            Ok(u) => u,
+            Err(e) => return json_err(StatusCode::BAD_REQUEST, &e),
+        };
+    }
+    if !supplied_key.is_empty() {
+        key = supplied_key;
+    } else if url_changed {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "API key required when testing a different URL",
+        );
     }
     let configured = !url.is_empty() && !key.is_empty();
     let t_radarr = match seerr_target(rt, &headers, &uri, "radarr") {
