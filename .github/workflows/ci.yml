@@ -140,6 +140,7 @@ jobs:
         run: |
           set -euo pipefail
           docker run -d --name relayarr-smoke \
+            -e RELAY_BIND=0.0.0.0 -e RELAY_PORT=8791 -e RELAY_ADMIN_PORT=8790 \
             -p 127.0.0.1:18791:8791 -p 127.0.0.1:18790:8790 \
             relayarr:ci-smoke
           # Admin UI is served on the admin plane.
