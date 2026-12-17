@@ -95,8 +95,14 @@ the checks under [Testing](#testing) and review your branch with
   justification for any Radarr/Sonarr asymmetry.
 - **Testing:** how you verified it (see [Testing](#testing)).
 
-CI runs `cargo clippy`, `cargo test`, the UI build, a secret scan and a
-container build. A pull request merges only when it is green.
+CI runs `cargo fmt --check`, `cargo clippy`, `cargo test`, the UI build,
+a secret scan, a dependency audit, configuration validation, and a container
+smoke test. These checks feed the single required `ci` gate. A pull request
+merges only when it is green.
+
+> **First pull request from a new contributor?** GitHub may hold workflow
+> runs until a maintainer approves them in the Actions tab. If CI is waiting,
+> that is expected — not a stall.
 
 ## Testing
 
@@ -105,6 +111,7 @@ container build. A pull request merges only when it is green.
 Run these before opening a pull request; CI runs them too:
 
 ```sh
+cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 cd ui && npm run build   # only if you touched the UI

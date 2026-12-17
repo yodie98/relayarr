@@ -1,0 +1,65 @@
+name: CodeQL
+
+# Advanced setup, versioned in the repo (replaces the server-side default
+# setup so languages, build modes and settings are reviewable in git).
+# Advisory only: CodeQL results inform review but intentionally do not gate
+# merges via the required `ci` check.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "30 3 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      security-events: write
+      packages: read
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: actions
+            build-mode: none
+            category: "/language:actions"
+          - language: javascript-typescript
+            build-mode: none
+            category: "/language:javascript-typescript"
+          - language: rust
+            build-mode: manual
+            category: "/language:rust"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: matrix.language == 'rust'
+        uses: dtolnay/rust-toolchain@stable
+      - if: matrix.language == 'rust'
+        uses: Swatinem/rust-cache@v2
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          category: ${{ matrix.category }}
+      - if: matrix.build-mode == 'manual' && matrix.language == 'rust'
+        name: Build Rust (manual build mode)
+        run: cargo build --locked --all-targets
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v4
+        with:
+          category: ${{ matrix.category }}

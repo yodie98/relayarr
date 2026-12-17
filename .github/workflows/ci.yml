@@ -8,22 +8,49 @@ on:
 permissions:
   contents: read
 
+# One run per PR branch at a time; superseded pushes are cancelled.
+# Pushes to main are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  test-rust:
+  fmt:
+    name: fmt
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+
+  test-rust:
+    name: test-rust
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
 
   build-ui:
+    name: build-ui
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
@@ -32,25 +59,136 @@ jobs:
       - working-directory: ui
         run: npm ci && npm run build
 
-  secret-scan:
+  supply-chain:
+    name: supply-chain
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+      - uses: rustsec/audit-check@v2.0.0
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  config-checks:
+    name: config-checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate YAML (workflows and issue forms)
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet pyyaml
+          python3 - <<'PY'
+          import glob, yaml
+          for path in sorted(glob.glob('.github/workflows/*.yml') + glob.glob('.github/ISSUE_TEMPLATE/*.yml')):
+              print('==', path)
+              with open(path) as fh:
+                  yaml.safe_load(fh)
+          PY
+      - name: Validate Compose file
+        run: docker compose config --quiet
+      - name: Check version strings agree
+        run: |
+          set -euo pipefail
+          cargo_version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml | head -n 1)
+          version_rs=$(sed -n 's/pub const VERSION: &str = "\([^"]*\)";/\1/p' src/version.rs)
+          ui_version=$(jq -r .version ui/package.json)
+          echo "Cargo.toml=$cargo_version src/version.rs=$version_rs ui/package.json=$ui_version"
+          test -n "$cargo_version" && test -n "$version_rs" && test -n "$ui_version"
+          test "$cargo_version" = "$version_rs"
+          test "$cargo_version" = "$ui_version"
+
+  secret-scan:
+    name: secret-scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
           fetch-depth: 0
       - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   build-image:
+    name: build-image
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: [test-rust, build-ui]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: Dockerfile.gateway
           push: false
+          load: true
+          tags: relayarr:ci-smoke
+          cache-from: type=gha,scope=relayarr-ci
+          cache-to: type=gha,mode=max,scope=relayarr-ci
           build-args: RELAYARR_REVISION=${{ github.sha }}
+      - name: Smoke test the container
+        run: |
+          set -euo pipefail
+          docker run -d --name relayarr-smoke \
+            -p 127.0.0.1:18791:8791 -p 127.0.0.1:18790:8790 \
+            relayarr:ci-smoke
+          # Admin UI is served on the admin plane.
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18790/admin/ui/ -o /tmp/ui.html 2>/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          test -s /tmp/ui.html
+          # Plane split: admin paths and /healthz do not exist on the data plane.
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18791/admin/ui/)" = "404"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18791/healthz)" = "404"
+          # The image's own healthcheck passes.
+          docker exec relayarr-smoke /usr/local/bin/relayarr --healthcheck
+          docker rm -f relayarr-smoke
+      - name: Dump container logs on failure
+        if: failure()
+        run: docker logs relayarr-smoke || true
+
+  # Single stable check name for branch protection / rulesets (unfr0zen-style):
+  # main requires `ci`, so individual job names can evolve freely.
+  ci:
+    name: ci
+    if: ${{ always() }}
+    needs: [fmt, test-rust, build-ui, secret-scan, supply-chain, config-checks, build-image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require all checks
+        env:
+          JOB_FMT: ${{ needs.fmt.result }}
+          JOB_TEST_RUST: ${{ needs.test-rust.result }}
+          JOB_BUILD_UI: ${{ needs.build-ui.result }}
+          JOB_SECRET_SCAN: ${{ needs.secret-scan.result }}
+          JOB_SUPPLY_CHAIN: ${{ needs.supply-chain.result }}
+          JOB_CONFIG_CHECKS: ${{ needs.config-checks.result }}
+          JOB_BUILD_IMAGE: ${{ needs.build-image.result }}
+        run: |
+          failed=0
+          for pair in \
+            "fmt=$JOB_FMT" \
+            "test-rust=$JOB_TEST_RUST" \
+            "build-ui=$JOB_BUILD_UI" \
+            "secret-scan=$JOB_SECRET_SCAN" \
+            "supply-chain=$JOB_SUPPLY_CHAIN" \
+            "config-checks=$JOB_CONFIG_CHECKS" \
+            "build-image=$JOB_BUILD_IMAGE"; do
+            echo "${pair%%=*}: ${pair#*=}"
+            [ "${pair#*=}" = "success" ] || failed=1
+          done
+          exit "$failed"
