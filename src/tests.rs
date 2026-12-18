@@ -3188,3 +3188,188 @@ async fn test_startup_summary_and_proxy_admin_logging() {
         "{logs:?}"
     );
 }
+
+#[tokio::test]
+async fn test_mcp_connection_key_requires_mcp_enabled_while_script_keys_still_work() {
+    let dir = TempDir::new().unwrap();
+    let (env, admin_key) = admin_only_env(&dir, Some("8790"));
+    let state = Arc::new(GatewayState::new(env).expect("admin gateway"));
+    let admin = build_admin_router(Arc::clone(&state));
+
+    // 1. While MCP is off, creating an MCP connection key is rejected with 409 Conflict.
+    let resp = admin
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/admin/api/api-keys")
+                .header("X-Relayarr-Admin-Key", &admin_key)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"name":"bootstrap-2026-12-17","access":"full","mcp":true}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    let body = read_json(resp).await;
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .contains("turn mcp on"),
+        "{body}"
+    );
+
+    // 2. While MCP is off, creating a normal script API key still succeeds, and /mcp stays 404.
+    let resp = admin
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/admin/api/api-keys")
+                .header("X-Relayarr-Admin-Key", &admin_key)
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"name":"script-key","access":"read"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let script_key = read_json(resp).await["key"].as_str().unwrap().to_string();
+
+    let resp = admin
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp")
+                .header("authorization", format!("Bearer {script_key}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    // 3. Turn MCP on -> MCP connection creation succeeds and key appears in the shared API key list.
+    let resp = admin
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/admin/api/settings")
+                .header("X-Relayarr-Admin-Key", &admin_key)
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"mcp":{"enabled":true}}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let resp = admin
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/admin/api/api-keys")
+                .header("X-Relayarr-Admin-Key", &admin_key)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"name":"bootstrap-2026-12-17","access":"full","mcp":true}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let mcp_key = read_json(resp).await["key"].as_str().unwrap().to_string();
+
+    let list_resp = admin
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/admin/api/api-keys")
+                .header("X-Relayarr-Admin-Key", &admin_key)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let keys = read_json(list_resp).await["keys"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(keys.len(), 2);
+    assert!(keys.iter().all(|k| k["revoked"] == json!(false)));
+
+    // 4. Turning MCP off closes /mcp without revoking keys; turning it back on restores access.
+    let resp = admin
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/admin/api/settings")
+                .header("X-Relayarr-Admin-Key", &admin_key)
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"mcp":{"enabled":false}}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let resp = admin
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp")
+                .header("authorization", format!("Bearer {mcp_key}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    let resp = admin
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/admin/api/settings")
+                .header("X-Relayarr-Admin-Key", &admin_key)
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"mcp":{"enabled":true}}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let resp = admin
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp")
+                .header("authorization", format!("Bearer {mcp_key}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+}

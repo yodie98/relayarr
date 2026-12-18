@@ -1,4 +1,4 @@
-import { Check, ChevronsUpDown, LogOut, Monitor, Moon, PlugZap, Sun } from "lucide-react";
+import { Check, ChevronsUpDown, LogOut, Monitor, Moon, Sun } from "lucide-react";
 import { useTheme } from "next-themes";
 
 import {
@@ -18,7 +18,6 @@ export function NavUser({
   user,
   onLogout,
   onNavigate,
-  onOpenMcp,
 }: {
   user: {
     name: string;
@@ -27,7 +26,6 @@ export function NavUser({
   };
   onLogout: () => void;
   onNavigate: (tab: string) => void;
-  onOpenMcp?: () => void;
 }) {
   const { isMobile } = useSidebar();
   const { theme, setTheme } = useTheme();
@@ -65,15 +63,6 @@ export function NavUser({
                 </div>
               </div>
             </DropdownMenuLabel>
-            <DropdownMenuSeparator />
-            <DropdownMenuGroup>
-              {onOpenMcp && (
-                <DropdownMenuItem onClick={onOpenMcp}>
-                  <PlugZap />
-                  MCP server
-                </DropdownMenuItem>
-              )}
-            </DropdownMenuGroup>
             <DropdownMenuSeparator />
             <DropdownMenuLabel>Theme</DropdownMenuLabel>
             <DropdownMenuGroup>

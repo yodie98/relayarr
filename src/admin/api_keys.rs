@@ -35,6 +35,27 @@ pub(super) async fn ep_api_key_create(
         return json_err(StatusCode::NOT_FOUND, "api keys not available");
     };
     let val = serde_json::from_slice::<Value>(&body).unwrap_or_else(|_| json!({}));
+    let for_mcp = val.get("mcp").and_then(|v| v.as_bool()).unwrap_or(false)
+        || val
+            .get("source")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case("mcp"));
+    if for_mcp {
+        let mcp_enabled = active
+            .runtime
+            .settings_store
+            .snapshot()
+            .get("mcp")
+            .and_then(|m| m.get("enabled"))
+            .and_then(|v| v.as_bool())
+            == Some(true);
+        if !mcp_enabled {
+            return json_err(
+                StatusCode::CONFLICT,
+                "MCP is turned off; turn MCP on first before creating a connection",
+            );
+        }
+    }
     let name = val
         .get("name")
         .and_then(|v| v.as_str())
