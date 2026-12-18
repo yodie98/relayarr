@@ -2495,3 +2495,408 @@ fn test_preseeded_password_skips_setup_token() {
     assert!(rt.startup_setup_token.is_none());
     assert!(!dir.path().join(".setup-token.sha256").exists());
 }
+
+#[tokio::test]
+async fn test_env_secrets_precedence_and_rotation() {
+    let local_url =
+        |scheme: &str, port: u16, path: &str| format!("{scheme}://127.0.0.1:{port}{path}");
+    let random_pass = || {
+        let mut buf = [0u8; 16];
+        rand::Rng::fill_bytes(&mut rand::rng(), &mut buf);
+        buf.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    };
+    let dir = TempDir::new().unwrap();
+    let saved_pass = random_pass();
+    let env_pass = random_pass();
+    let new_pass = random_pass();
+    let saved_pass_hash = hash_password(&saved_pass);
+    let saved_seerr_key = "S".repeat(36);
+    let saved_r_backend = "a".repeat(36);
+    let saved_r_caller = "b".repeat(36);
+    let saved_s_backend = "c".repeat(36);
+    let saved_s_caller = "d".repeat(36);
+    let saved_t_backend = "e".repeat(36);
+    let saved_t_caller = "f".repeat(36);
+    let saved_issuer = local_url("https", 9443, "");
+
+    // Seed settings.json with saved credentials and OIDC/SMTP config.
+    let store = SettingsStore::open(dir.path().join("settings.json")).unwrap();
+    store
+        .update(&json!({
+            "admin": {
+                "password_hash": saved_pass_hash,
+                "oidc_issuer": saved_issuer,
+                "oidc_client_id": "saved-client",
+                "oidc_allowed_users": "saved-user"
+            },
+            "gateway": {
+                "seerr_key": saved_seerr_key
+            },
+            "services": {
+                "radarr": {
+                    "url": local_url("http", 7878, "/api/v3"),
+                    "backend_key": saved_r_backend,
+                    "caller_key": saved_r_caller
+                },
+                "sonarr": {
+                    "url": local_url("http", 8989, "/api/v3"),
+                    "backend_key": saved_s_backend,
+                    "caller_key": saved_s_caller
+                },
+                "tautulli": {
+                    "url": local_url("http", 8181, "/api/v2"),
+                    "backend_key": saved_t_backend,
+                    "caller_key": saved_t_caller
+                }
+            },
+            "smtp": {
+                "host": "127.0.0.1",
+                "port": 2525,
+                "username": "saved-smtp",
+                "password": "saved-smtp-password",
+                "from": "saved@localhost",
+                "to": ["dest@localhost"]
+            }
+        }))
+        .unwrap();
+
+    // 1. With no env/file set, saved values remain effective.
+    let mut base_env = HashMap::new();
+    base_env.insert(
+        "RELAYARR_STATE_DIR".into(),
+        dir.path().to_string_lossy().to_string(),
+    );
+    base_env.insert(
+        "RADARR_POLICY_FILE".into(),
+        repo_policy_path().to_string_lossy().to_string(),
+    );
+    let rt_saved = load_gateway_runtime(&base_env, None, None).unwrap();
+    assert!(rt_saved.env_managed.is_empty());
+    assert_eq!(rt_saved.seerr_key, saved_seerr_key);
+    assert_eq!(
+        rt_saved.radarr.as_ref().unwrap().backend_key,
+        saved_r_backend
+    );
+    assert_eq!(rt_saved.radarr.as_ref().unwrap().caller_key, saved_r_caller);
+    assert_eq!(
+        rt_saved.sonarr.as_ref().unwrap().backend_key,
+        saved_s_backend
+    );
+    assert_eq!(rt_saved.sonarr.as_ref().unwrap().caller_key, saved_s_caller);
+    assert_eq!(
+        rt_saved.tautulli.as_ref().unwrap().backend_key,
+        saved_t_backend
+    );
+    assert_eq!(
+        rt_saved.tautulli.as_ref().unwrap().caller_key,
+        saved_t_caller
+    );
+    {
+        let admin = rt_saved.admin.as_ref().unwrap().read().await;
+        assert!(verify_password(&saved_pass, &admin.password_hash));
+        assert_eq!(admin.oidc_issuer, saved_issuer);
+        assert_eq!(admin.oidc_client_id, "saved-client");
+    }
+
+    // 2. With env/file set alongside different saved values, env/file wins across every secret type.
+    let env_admin_key = "A".repeat(40);
+    let env_seerr_key = "E".repeat(36);
+    let env_r_backend = "1".repeat(36);
+    let env_r_caller = "2".repeat(36);
+    let env_s_backend = "3".repeat(36);
+    let env_s_caller = "4".repeat(36);
+    let env_t_backend = "5".repeat(36);
+    let env_t_caller = "6".repeat(36);
+    let env_issuer = local_url("https", 8443, "");
+
+    let admin_key_path = write_secret(&dir, "env-admin-key", &env_admin_key);
+    let r_caller_path = write_secret(&dir, "env-r-caller", &env_r_caller);
+
+    let mut env = base_env.clone();
+    env.insert("RELAYARR_ADMIN_KEY_FILE".into(), admin_key_path.clone());
+    env.insert("RELAYARR_ADMIN_PASSWORD".into(), env_pass.clone());
+    env.insert("RELAYARR_OIDC_ISSUER".into(), env_issuer.clone());
+    env.insert("RELAYARR_OIDC_CLIENT_ID".into(), "env-client".into());
+    env.insert(
+        "RELAYARR_SEERR_KEY_FILE".into(),
+        write_secret(&dir, "env-seerr-key", &env_seerr_key),
+    );
+    env.insert(
+        "RADARR_KEY_FILE".into(),
+        write_secret(&dir, "env-r-backend", &env_r_backend),
+    );
+    env.insert("RADARR_CALLER_KEY_FILE".into(), r_caller_path.clone());
+    env.insert(
+        "SONARR_KEY_FILE".into(),
+        write_secret(&dir, "env-s-backend", &env_s_backend),
+    );
+    env.insert(
+        "SONARR_CALLER_KEY_FILE".into(),
+        write_secret(&dir, "env-s-caller", &env_s_caller),
+    );
+    env.insert(
+        "TAUTULLI_KEY_FILE".into(),
+        write_secret(&dir, "env-t-backend", &env_t_backend),
+    );
+    env.insert(
+        "TAUTULLI_CALLER_KEY_FILE".into(),
+        write_secret(&dir, "env-t-caller", &env_t_caller),
+    );
+    env.insert(
+        "RELAYARR_SMTP_PASSWORD_FILE".into(),
+        write_secret(&dir, "env-smtp-pass", &"p".repeat(36)),
+    );
+
+    let state = Arc::new(GatewayState::new(env).expect("env-override gateway"));
+    let rt = state.current().runtime.clone();
+    assert_eq!(rt.seerr_key, env_seerr_key);
+    assert_eq!(rt.radarr.as_ref().unwrap().backend_key, env_r_backend);
+    assert_eq!(rt.radarr.as_ref().unwrap().caller_key, env_r_caller);
+    assert_eq!(rt.sonarr.as_ref().unwrap().backend_key, env_s_backend);
+    assert_eq!(rt.sonarr.as_ref().unwrap().caller_key, env_s_caller);
+    assert_eq!(rt.tautulli.as_ref().unwrap().backend_key, env_t_backend);
+    assert_eq!(rt.tautulli.as_ref().unwrap().caller_key, env_t_caller);
+    for (field, expected_var) in [
+        ("admin.admin_key", "RELAYARR_ADMIN_KEY_FILE"),
+        ("admin.password_hash", "RELAYARR_ADMIN_PASSWORD"),
+        ("admin.oidc_issuer", "RELAYARR_OIDC_ISSUER"),
+        ("admin.oidc_client_id", "RELAYARR_OIDC_CLIENT_ID"),
+        ("gateway.seerr_key", "RELAYARR_SEERR_KEY_FILE"),
+        ("services.radarr.backend_key", "RADARR_KEY_FILE"),
+        ("services.radarr.caller_key", "RADARR_CALLER_KEY_FILE"),
+        ("services.sonarr.backend_key", "SONARR_KEY_FILE"),
+        ("services.sonarr.caller_key", "SONARR_CALLER_KEY_FILE"),
+        ("services.tautulli.backend_key", "TAUTULLI_KEY_FILE"),
+        ("services.tautulli.caller_key", "TAUTULLI_CALLER_KEY_FILE"),
+        ("smtp.password", "RELAYARR_SMTP_PASSWORD_FILE"),
+    ] {
+        assert_eq!(
+            rt.env_managed.get(field).map(String::as_str),
+            Some(expected_var),
+            "env_managed[{field}]"
+        );
+    }
+
+    let app = build_admin_router(Arc::clone(&state));
+
+    // Saved password is rejected; env password succeeds.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/admin/api/auth/login")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"password": saved_pass}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/admin/api/auth/login")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"password": env_pass}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // 3. GET /admin/api/settings exposes env_managed; PUT/password/roll-key reject env-managed edits.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/admin/api/settings")
+                .header("X-Relayarr-Admin-Key", &env_admin_key)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let view = read_json(resp).await;
+    assert_eq!(
+        view["env_managed"]["services.radarr.backend_key"],
+        json!("RADARR_KEY_FILE")
+    );
+    assert_eq!(
+        view["env_managed"]["smtp.password"],
+        json!("RELAYARR_SMTP_PASSWORD_FILE")
+    );
+    assert_eq!(view["smtp"]["password_set"], json!(true));
+
+    for (payload, expected_var) in [
+        (
+            json!({"services": {"radarr": {"backend_key": "z".repeat(36)}}}),
+            "RADARR_KEY_FILE",
+        ),
+        (
+            json!({"admin": {"oidc_issuer": local_url("https", 7443, "")}}),
+            "RELAYARR_OIDC_ISSUER",
+        ),
+        (
+            json!({"smtp": {"password": "override-attempt"}}),
+            "RELAYARR_SMTP_PASSWORD_FILE",
+        ),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/admin/api/settings")
+                    .header("X-Relayarr-Admin-Key", &env_admin_key)
+                    .header("content-type", "application/json")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let body = read_json(resp).await;
+        assert!(
+            body["error"].as_str().unwrap_or("").contains(expected_var),
+            "expected {expected_var} in {body}"
+        );
+    }
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/admin/api/settings/password")
+                .header("X-Relayarr-Admin-Key", &env_admin_key)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"current_password": env_pass, "new_password": new_pass}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let body = read_json(resp).await;
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("RELAYARR_ADMIN_PASSWORD"),
+        "{body}"
+    );
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/admin/api/seerr/roll-key")
+                .header("X-Relayarr-Admin-Key", &env_admin_key)
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"service":"radarr"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let body = read_json(resp).await;
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("RADARR_CALLER_KEY_FILE"),
+        "{body}"
+    );
+
+    // setup-check surfaces env-managed settings
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/admin/api/setup-check")
+                .header("X-Relayarr-Admin-Key", &env_admin_key)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let setup = read_json(resp).await;
+    let env_check = setup["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == json!("env-managed settings"))
+        .expect("setup-check should list env-managed settings");
+    assert_eq!(
+        env_check["fields"]["services.radarr.backend_key"],
+        json!("RADARR_KEY_FILE")
+    );
+
+    // 4. Saving an unrelated setting strips stale shadow copies of env-managed fields from settings.json.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/admin/api/settings")
+                .header("X-Relayarr-Admin-Key", &env_admin_key)
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"runtime":{"radarr_timeout":19}}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK, "{}", read_json(resp).await);
+    let persisted = state.current().runtime.settings_store.snapshot();
+    assert_eq!(persisted["services"]["radarr"]["backend_key"], json!(""));
+    assert_eq!(persisted["services"]["radarr"]["caller_key"], json!(""));
+    assert_eq!(persisted["gateway"]["seerr_key"], json!(""));
+    assert!(persisted["admin"].get("password_hash").is_none());
+    assert!(persisted["admin"].get("oidc_issuer").is_none());
+    assert_eq!(persisted["smtp"]["password"], json!(""));
+
+    // 5. Rotating a *_FILE secret + hot_reload immediately revokes the old secret.
+    let rotated_admin_key = "Z".repeat(40);
+    let rotated_r_caller = "9".repeat(36);
+    fs::write(&admin_key_path, &rotated_admin_key).unwrap();
+    fs::write(&r_caller_path, &rotated_r_caller).unwrap();
+    state.hot_reload().expect("hot_reload after rotation");
+
+    assert_eq!(
+        state.current().runtime.radarr.as_ref().unwrap().caller_key,
+        rotated_r_caller
+    );
+
+    let old_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/admin/api/status")
+                .header("X-Relayarr-Admin-Key", &env_admin_key)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(old_resp.status(), StatusCode::UNAUTHORIZED);
+
+    let new_resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/admin/api/status")
+                .header("X-Relayarr-Admin-Key", &rotated_admin_key)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(new_resp.status(), StatusCode::OK);
+}

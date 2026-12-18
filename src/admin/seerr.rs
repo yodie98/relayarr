@@ -616,6 +616,17 @@ pub(super) async fn ep_seerr_roll_key(
             "service must be radarr, sonarr, or tautulli",
         );
     }
+    if let Some(env_var) = rt
+        .env_managed
+        .get(&format!("services.{service}.caller_key"))
+    {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            &format!(
+                "services.{service}.caller_key is managed by {env_var} and cannot be rolled via settings"
+            ),
+        );
+    }
     if !service_configured(rt, service) {
         return json_err(
             StatusCode::CONFLICT,
@@ -631,9 +642,13 @@ pub(super) async fn ep_seerr_roll_key(
     }
     let new_key = random_caller_key(rt);
     let prev = rt.settings_store.snapshot();
-    if let Err(e) = rt.settings_store.update(&json!({
-        "services": { service: { "caller_key": new_key } }
-    })) {
+    let exclude: Vec<&str> = rt.env_managed.keys().map(String::as_str).collect();
+    if let Err(e) = rt.settings_store.update_excluding(
+        &json!({
+            "services": { service: { "caller_key": new_key } }
+        }),
+        &exclude,
+    ) {
         return json_err(
             StatusCode::BAD_REQUEST,
             &e.chars().take(300).collect::<String>(),

@@ -1,6 +1,6 @@
 //! Gateway configuration loading, credential isolation, and atomic ArcSwap live hot-reload.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -62,6 +62,8 @@ pub struct GatewayRuntime {
     /// One-time plaintext setup token generated at startup while first-run setup is open.
     /// Only its SHA-256 hash is persisted to disk (`state_dir/.setup-token.sha256`).
     pub startup_setup_token: Option<String>,
+    /// Settings currently controlled by environment variables or secret files (`dotted.path` -> `ENV_VAR`).
+    pub env_managed: BTreeMap<String, String>,
 }
 
 pub struct ActiveGateway {
@@ -330,64 +332,101 @@ pub fn load_gateway_runtime(
     let settings_store = Arc::new(SettingsStore::open(&settings_path)?);
     let saved = settings_store.snapshot();
 
-    // Admin / setup mode detection
+    let mut env_managed: BTreeMap<String, String> = BTreeMap::new();
+
+    // Admin / setup mode detection (precedence: env/file > settings.json > defaults)
     let adm = saved.get("admin").and_then(|v| v.as_object());
-    let env_admin_key = if let Some(kf) = env_nonempty(env, "RELAYARR_ADMIN_KEY_FILE") {
+    let eff_admin_key = if let Some(kf) = env_nonempty(env, "RELAYARR_ADMIN_KEY_FILE") {
+        env_managed.insert(
+            "admin.admin_key".to_string(),
+            "RELAYARR_ADMIN_KEY_FILE".to_string(),
+        );
         load_secret_file(kf)?.0
+    } else if let Some(k) = env
+        .get("RELAYARR_ADMIN_KEY")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        env_managed.insert(
+            "admin.admin_key".to_string(),
+            "RELAYARR_ADMIN_KEY".to_string(),
+        );
+        k.to_string()
     } else {
-        env.get("RELAYARR_ADMIN_KEY")
-            .map(|s| s.trim().to_string())
+        adm.and_then(|a| a.get("admin_key"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
             .unwrap_or_default()
     };
-    let eff_admin_key = adm
-        .and_then(|a| a.get("admin_key"))
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .unwrap_or(env_admin_key);
     if !eff_admin_key.is_empty() && eff_admin_key.len() < 16 {
         return Err("Admin key must be at least 16 characters".to_string());
     }
 
-    let mut eff_pw_hash = adm
-        .and_then(|a| a.get("password_hash"))
-        .and_then(|v| v.as_str())
+    let eff_pw_hash = if let Some(h) = env_nonempty(env, "RELAYARR_ADMIN_PASSWORD_HASH") {
+        env_managed.insert(
+            "admin.password_hash".to_string(),
+            "RELAYARR_ADMIN_PASSWORD_HASH".to_string(),
+        );
+        h.to_string()
+    } else if let Some(raw_pw) = env
+        .get("RELAYARR_ADMIN_PASSWORD")
+        .map(|s| s.trim())
         .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| env_nonempty(env, "RELAYARR_ADMIN_PASSWORD_HASH").map(str::to_string))
-        .unwrap_or_default();
-    if eff_pw_hash.is_empty() {
-        if let Some(raw_pw) = env
-            .get("RELAYARR_ADMIN_PASSWORD")
-            .map(|s| s.trim())
+    {
+        env_managed.insert(
+            "admin.password_hash".to_string(),
+            "RELAYARR_ADMIN_PASSWORD".to_string(),
+        );
+        hash_password(raw_pw)
+    } else {
+        adm.and_then(|a| a.get("password_hash"))
+            .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
-        {
-            eff_pw_hash = hash_password(raw_pw);
-        }
-    }
+            .map(str::to_string)
+            .unwrap_or_default()
+    };
 
-    let oidc_issuer = adm
-        .and_then(|a| a.get("oidc_issuer"))
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .or_else(|| env_nonempty(env, "RELAYARR_OIDC_ISSUER"))
-        .unwrap_or("")
-        .trim_end_matches('/')
-        .to_string();
-    let oidc_audience = adm
-        .and_then(|a| a.get("oidc_audience"))
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .or_else(|| env_nonempty(env, "RELAYARR_OIDC_AUDIENCE"))
-        .unwrap_or("")
-        .to_string();
-    let oidc_client_id = adm
-        .and_then(|a| a.get("oidc_client_id"))
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .or_else(|| env_nonempty(env, "RELAYARR_OIDC_CLIENT_ID"))
-        .unwrap_or("")
-        .to_string();
+    let oidc_issuer = if let Some(v) = env_nonempty(env, "RELAYARR_OIDC_ISSUER") {
+        env_managed.insert(
+            "admin.oidc_issuer".to_string(),
+            "RELAYARR_OIDC_ISSUER".to_string(),
+        );
+        v.trim_end_matches('/').to_string()
+    } else {
+        adm.and_then(|a| a.get("oidc_issuer"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("")
+            .trim_end_matches('/')
+            .to_string()
+    };
+    let oidc_audience = if let Some(v) = env_nonempty(env, "RELAYARR_OIDC_AUDIENCE") {
+        env_managed.insert(
+            "admin.oidc_audience".to_string(),
+            "RELAYARR_OIDC_AUDIENCE".to_string(),
+        );
+        v.to_string()
+    } else {
+        adm.and_then(|a| a.get("oidc_audience"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("")
+            .to_string()
+    };
+    let oidc_client_id = if let Some(v) = env_nonempty(env, "RELAYARR_OIDC_CLIENT_ID") {
+        env_managed.insert(
+            "admin.oidc_client_id".to_string(),
+            "RELAYARR_OIDC_CLIENT_ID".to_string(),
+        );
+        v.to_string()
+    } else {
+        adm.and_then(|a| a.get("oidc_client_id"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("")
+            .to_string()
+    };
     let eff_oidc =
         !oidc_issuer.is_empty() && !oidc_audience.is_empty() && !oidc_client_id.is_empty();
 
@@ -402,6 +441,19 @@ pub fn load_gateway_runtime(
         && env_nonempty(env, "RADARR_URL").is_none()
         && env_nonempty(env, "SONARR_URL").is_none();
     let admin_enabled = has_auth || first_run_setup;
+
+    for (svc, key_var, caller_var) in [
+        ("radarr", "RADARR_KEY_FILE", "RADARR_CALLER_KEY_FILE"),
+        ("sonarr", "SONARR_KEY_FILE", "SONARR_CALLER_KEY_FILE"),
+        ("tautulli", "TAUTULLI_KEY_FILE", "TAUTULLI_CALLER_KEY_FILE"),
+    ] {
+        if env_nonempty(env, key_var).is_some() {
+            env_managed.insert(format!("services.{svc}.backend_key"), key_var.to_string());
+        }
+        if env_nonempty(env, caller_var).is_some() {
+            env_managed.insert(format!("services.{svc}.caller_key"), caller_var.to_string());
+        }
+    }
 
     let ov = |svc: &str, field: &str| -> Option<String> {
         saved
@@ -424,11 +476,13 @@ pub fn load_gateway_runtime(
     };
 
     let backend_key = |svc: &str, env_file: &str| -> Result<String, String> {
+        if let Some(kf) = env_nonempty(env, env_file) {
+            return Ok(load_secret_file(kf)?.0);
+        }
         if let Some(k) = ov(svc, "backend_key") {
             return Ok(k);
         }
-        let kf = env_nonempty(env, env_file).ok_or_else(|| format!("{env_file} required"))?;
-        Ok(load_secret_file(kf)?.0)
+        Err(format!("{env_file} required"))
     };
 
     let runtime_obj = saved.get("runtime").and_then(|v| v.as_object());
@@ -444,46 +498,56 @@ pub fn load_gateway_runtime(
         parse_env_number(env, env_name, default)
     };
 
-    // Shared Seerr key
-    let mut shared_seerr = saved
-        .get("gateway")
-        .and_then(|g| g.get("seerr_key"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    if shared_seerr.is_empty() {
-        if let Some(kf) = env_nonempty(env, "RELAYARR_SEERR_KEY_FILE") {
-            shared_seerr = load_secret_file(kf)?.0;
-        } else if let Some(k) = env
-            .get("RELAYARR_SEERR_KEY")
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-        {
-            shared_seerr = k.to_string();
-        } else if admin_enabled
+    // Shared Seerr key (env/file > settings.json > auto-generated)
+    let shared_seerr = if let Some(kf) = env_nonempty(env, "RELAYARR_SEERR_KEY_FILE") {
+        env_managed.insert(
+            "gateway.seerr_key".to_string(),
+            "RELAYARR_SEERR_KEY_FILE".to_string(),
+        );
+        load_secret_file(kf)?.0
+    } else if let Some(k) = env
+        .get("RELAYARR_SEERR_KEY")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        env_managed.insert(
+            "gateway.seerr_key".to_string(),
+            "RELAYARR_SEERR_KEY".to_string(),
+        );
+        k.to_string()
+    } else {
+        let mut saved_seerr = saved
+            .get("gateway")
+            .and_then(|g| g.get("seerr_key"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if saved_seerr.is_empty()
+            && admin_enabled
             && env_nonempty(env, "RELAYARR_STATE_DIR").is_some()
             && env_nonempty(env, "RADARR_CALLER_KEY_FILE").is_none()
             && env_nonempty(env, "SONARR_CALLER_KEY_FILE").is_none()
         {
             let mut bytes = [0u8; 24];
             rand::rng().fill_bytes(&mut bytes);
-            shared_seerr = hex::encode(bytes);
+            saved_seerr = hex::encode(bytes);
             settings_store
-                .update(&json!({ "gateway": { "seerr_key": &shared_seerr } }))
+                .update(&json!({ "gateway": { "seerr_key": &saved_seerr } }))
                 .map_err(|e| format!("failed to persist generated Seerr caller key: {e}"))?;
         }
-    }
+        saved_seerr
+    };
     if !shared_seerr.is_empty() && shared_seerr.len() < 32 {
         return Err("Shared Seerr caller key must be at least 32 characters".to_string());
     }
 
     let svc_caller = |svc: &str, env_file: &str| -> Result<String, String> {
-        if let Some(k) = ov(svc, "caller_key") {
-            return Ok(k);
-        }
         if let Some(kf) = env_nonempty(env, env_file) {
             return Ok(load_secret_file(kf)?.0);
+        }
+        if let Some(k) = ov(svc, "caller_key") {
+            return Ok(k);
         }
         if !shared_seerr.is_empty() {
             return Ok(shared_seerr.clone());
@@ -766,38 +830,46 @@ pub fn load_gateway_runtime(
                 .map(str::to_string)
                 .collect()
         };
-        let allowed_users = if let Some(v) = adm
-            .and_then(|a| a.get("oidc_allowed_users"))
-            .and_then(|v| v.as_str())
-        {
+        let allowed_users = if let Some(v) = env_nonempty(env, "RELAYARR_OIDC_ALLOWED_USERS") {
+            env_managed.insert(
+                "admin.oidc_allowed_users".to_string(),
+                "RELAYARR_OIDC_ALLOWED_USERS".to_string(),
+            );
             csv_vec(v)
         } else {
             csv_vec(
-                env.get("RELAYARR_OIDC_ALLOWED_USERS")
-                    .map(String::as_str)
+                adm.and_then(|a| a.get("oidc_allowed_users"))
+                    .and_then(|v| v.as_str())
                     .unwrap_or(""),
             )
         };
-        let allowed_groups = if let Some(v) = adm
-            .and_then(|a| a.get("oidc_allowed_groups"))
-            .and_then(|v| v.as_str())
-        {
+        let allowed_groups = if let Some(v) = env_nonempty(env, "RELAYARR_OIDC_ALLOWED_GROUPS") {
+            env_managed.insert(
+                "admin.oidc_allowed_groups".to_string(),
+                "RELAYARR_OIDC_ALLOWED_GROUPS".to_string(),
+            );
             csv_vec(v)
         } else {
             csv_vec(
-                env.get("RELAYARR_OIDC_ALLOWED_GROUPS")
-                    .map(String::as_str)
+                adm.and_then(|a| a.get("oidc_allowed_groups"))
+                    .and_then(|v| v.as_str())
                     .unwrap_or(""),
             )
         };
-        let oidc_provider = adm
-            .and_then(|a| a.get("oidc_provider"))
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .or_else(|| env_nonempty(env, "RELAYARR_OIDC_PROVIDER"))
-            .unwrap_or("")
-            .trim()
-            .to_string();
+        let oidc_provider = if let Some(v) = env_nonempty(env, "RELAYARR_OIDC_PROVIDER") {
+            env_managed.insert(
+                "admin.oidc_provider".to_string(),
+                "RELAYARR_OIDC_PROVIDER".to_string(),
+            );
+            v.trim().to_string()
+        } else {
+            adm.and_then(|a| a.get("oidc_provider"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        };
         let forwardauth_secret =
             if let Some(ff) = env_nonempty(env, "RELAYARR_FORWARDAUTH_SECRET_FILE") {
                 load_secret_file(ff)?.0
@@ -861,7 +933,22 @@ pub fn load_gateway_runtime(
             None => Arc::new(AuditLog::open(state_dir.join("audit.db"))?),
         });
 
-        // SMTP settings (settings.json overrides env)
+        // SMTP password precedence: env/file > settings.json
+        let env_smtp_pw = if let Some(pf) = env_nonempty(env, "RELAYARR_SMTP_PASSWORD_FILE") {
+            env_managed.insert(
+                "smtp.password".to_string(),
+                "RELAYARR_SMTP_PASSWORD_FILE".to_string(),
+            );
+            Some(load_secret_file(pf)?.0)
+        } else if let Some(pw) = env_nonempty(env, "RELAYARR_SMTP_PASSWORD") {
+            env_managed.insert(
+                "smtp.password".to_string(),
+                "RELAYARR_SMTP_PASSWORD".to_string(),
+            );
+            Some(pw.to_string())
+        } else {
+            None
+        };
         let smtp_saved = saved.get("smtp").and_then(|v| v.as_object());
         let saved_host = smtp_saved
             .and_then(|s| s.get("host"))
@@ -877,11 +964,12 @@ pub fn load_gateway_runtime(
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string(),
-                password: s
-                    .get("password")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string(),
+                password: env_smtp_pw.unwrap_or_else(|| {
+                    s.get("password")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string()
+                }),
                 from_addr: s
                     .get("from")
                     .and_then(|v| v.as_str())
@@ -899,13 +987,6 @@ pub fn load_gateway_runtime(
                 use_tls: s.get("starttls").and_then(|v| v.as_bool()).unwrap_or(true),
             }
         } else {
-            let smtp_pw = if let Some(pf) = env_nonempty(env, "RELAYARR_SMTP_PASSWORD_FILE") {
-                load_secret_file(pf)?.0
-            } else {
-                env.get("RELAYARR_SMTP_PASSWORD")
-                    .cloned()
-                    .unwrap_or_default()
-            };
             let starttls_raw = env
                 .get("RELAYARR_SMTP_STARTTLS")
                 .map(|s| s.to_lowercase())
@@ -920,7 +1001,7 @@ pub fn load_gateway_runtime(
                     .get("RELAYARR_SMTP_USERNAME")
                     .cloned()
                     .unwrap_or_default(),
-                password: smtp_pw,
+                password: env_smtp_pw.unwrap_or_default(),
                 from_addr: env.get("RELAYARR_SMTP_FROM").cloned().unwrap_or_default(),
                 to_addrs: env
                     .get("RELAYARR_SMTP_TO")
@@ -959,6 +1040,7 @@ pub fn load_gateway_runtime(
         ui_dir: find_ui_dir(env),
         listeners_split: listeners_are_split(env),
         startup_setup_token,
+        env_managed,
     })
 }
 

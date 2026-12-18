@@ -663,5 +663,21 @@ pub(super) async fn ep_setup_check(
         }
     }
 
+    if !rt.env_managed.is_empty() {
+        let summary: Vec<String> = rt
+            .env_managed
+            .iter()
+            .map(|(field, var)| format!("{field} ({var})"))
+            .collect();
+        checks.push(json!({
+            "name": "env-managed settings",
+            "ok": true,
+            "detail": format!("Managed by environment/files: {}", summary.join(", ")),
+            "fields": rt.env_managed,
+            "group": "gateway",
+            "section": Value::Null,
+        }));
+    }
+
     Json(json!({ "checks": checks, "checked_at": now_secs() })).into_response()
 }

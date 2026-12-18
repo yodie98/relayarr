@@ -77,8 +77,43 @@ pub(super) async fn build_settings_view(
         "radarr": rt.radarr.as_ref().map(|r| r.allowed_root_folders.clone()).unwrap_or_default(),
         "sonarr": rt.sonarr.as_ref().map(|s| s.allowed_root_folders.clone()).unwrap_or_default(),
     });
+    if !rt.seerr_key.is_empty() {
+        if let Some(sk) = view["gateway"]["seerr_key"].as_object_mut() {
+            sk.insert("set".into(), Value::Bool(true));
+            sk.insert("fp".into(), Value::String(fingerprint(&rt.seerr_key)));
+        }
+    }
+    if rt.env_managed.contains_key("smtp.password") {
+        if let Some(smtp) = view["smtp"].as_object_mut() {
+            smtp.insert("password_set".into(), Value::Bool(true));
+        }
+    }
+    view["env_managed"] = json!(rt.env_managed);
     view["restart_pending"] = Value::Bool(false);
     view
+}
+
+fn patch_has_path(patch: &Value, path: &str) -> bool {
+    let mut cur = patch;
+    for seg in path.split('.') {
+        let Some(next) = cur.as_object().and_then(|o| o.get(seg)) else {
+            return false;
+        };
+        cur = next;
+    }
+    true
+}
+
+fn find_env_managed_conflict(
+    patch: &Value,
+    env_managed: &std::collections::BTreeMap<String, String>,
+) -> Option<(String, String)> {
+    for (path, env_var) in env_managed {
+        if patch_has_path(patch, path) {
+            return Some((path.clone(), env_var.clone()));
+        }
+    }
+    None
 }
 
 pub(super) async fn ep_actions_get(
@@ -132,7 +167,8 @@ pub(super) async fn ep_actions_put(
     } else {
         json!({ "actions": { &svc: val } })
     };
-    if let Err(e) = rt.settings_store.update(&patch) {
+    let exclude: Vec<&str> = rt.env_managed.keys().map(String::as_str).collect();
+    if let Err(e) = rt.settings_store.update_excluding(&patch, &exclude) {
         return json_err(
             StatusCode::BAD_REQUEST,
             &e.chars().take(300).collect::<String>(),
@@ -230,8 +266,15 @@ pub(super) async fn ep_settings_put(
             );
         }
     }
+    if let Some((field, env_var)) = find_env_managed_conflict(&val, &rt.env_managed) {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            &format!("{field} is managed by {env_var} and cannot be changed via settings"),
+        );
+    }
     let prev_snapshot = rt.settings_store.snapshot();
-    if let Err(e) = rt.settings_store.update(&val) {
+    let exclude: Vec<&str> = rt.env_managed.keys().map(String::as_str).collect();
+    if let Err(e) = rt.settings_store.update_excluding(&val, &exclude) {
         return json_err(
             StatusCode::BAD_REQUEST,
             &e.chars().take(300).collect::<String>(),
@@ -287,6 +330,14 @@ pub(super) async fn ep_change_password(
         Ok(x) => x,
         Err(r) => return r,
     };
+    if let Some(env_var) = rt.env_managed.get("admin.password_hash") {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            &format!(
+                "admin.password_hash is managed by {env_var} and cannot be changed via settings"
+            ),
+        );
+    }
     let val = serde_json::from_slice::<Value>(&body).unwrap_or_else(|_| json!({}));
     let current = val
         .get("current_password")
@@ -325,12 +376,16 @@ pub(super) async fn ep_change_password(
     }
     let new_hash = hash_password(new_pw);
     let new_epoch = cfg.session_epoch + 1;
-    if let Err(e) = rt.settings_store.update(&json!({
-        "admin": {
-            "password_hash": &new_hash,
-            "session_epoch": new_epoch,
-        }
-    })) {
+    let exclude: Vec<&str> = rt.env_managed.keys().map(String::as_str).collect();
+    if let Err(e) = rt.settings_store.update_excluding(
+        &json!({
+            "admin": {
+                "password_hash": &new_hash,
+                "session_epoch": new_epoch,
+            }
+        }),
+        &exclude,
+    ) {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e);
     }
     let base = if cfg.session_secret_base.is_empty() {

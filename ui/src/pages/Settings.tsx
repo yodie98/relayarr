@@ -43,25 +43,33 @@ const SERVICE_TABS = [
 ];
 const SERVICE_IDS = SERVICE_TABS.map((s) => s.id);
 
-function KeyField({ label, saved, value, onChange, warning }: { label: string; saved: any; value: string; onChange: (v: string) => void; warning?: string }) {
+function KeyField({ label, saved, value, onChange, warning, envManagedBy }: { label: string; saved: any; value: string; onChange: (v: string) => void; warning?: string; envManagedBy?: string }) {
   const [show, setShow] = useState(false);
+  const locked = Boolean(envManagedBy);
   return (
     <Field>
-      <FieldLabel className="flex items-center gap-2"><KeyRound className="size-3.5" />{label}
-        {saved?.override_set && <Badge variant="secondary">override saved</Badge>}</FieldLabel>
+      <FieldLabel className="flex flex-wrap items-center gap-2"><KeyRound className="size-3.5" />{label}
+        {envManagedBy ? (
+          <Badge variant="secondary" className="font-mono text-[10px]">Managed by {envManagedBy}</Badge>
+        ) : (
+          saved?.override_set && <Badge variant="secondary">override saved</Badge>
+        )}</FieldLabel>
       <div className="flex gap-2">
         <Input
           type={show ? "text" : "password"}
           value={value}
+          disabled={locked}
           onChange={(e) => onChange(e.target.value)}
-          placeholder={saved?.set ? `Saved key •••• ${saved.fp}` : "No key configured"}
+          placeholder={saved?.set ? `${locked ? "Env key" : "Saved key"} •••• ${saved.fp}` : "No key configured"}
           autoComplete="new-password"
         />
-        <Button type="button" variant="outline" size="icon" onClick={() => setShow(!show)} aria-label="Toggle key visibility">
+        <Button type="button" variant="outline" size="icon" disabled={locked} onClick={() => setShow(!show)} aria-label="Toggle key visibility">
           {show ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
         </Button>
       </div>
-      {warning ? <p className="text-xs text-warning">{warning}</p> : <p className="text-xs text-muted-foreground">Leave blank to keep the saved key.</p>}
+      {envManagedBy ? (
+        <p className="text-xs text-muted-foreground">Managed by <span className="font-mono">{envManagedBy}</span>. Update the environment or secret file to rotate.</p>
+      ) : warning ? <p className="text-xs text-warning">{warning}</p> : <p className="text-xs text-muted-foreground">Leave blank to keep the saved key.</p>}
     </Field>
   );
 }
@@ -112,8 +120,8 @@ function formatFreeSpace(bytes: number): string {
   return `${bytes} B`;
 }
 
-function ServiceCard({ name, view, savedRoots, effectiveRoots, onSaved }: {
-  name: string; view: any; savedRoots?: string[]; effectiveRoots?: string[]; onSaved: () => void;
+function ServiceCard({ name, view, envManaged, savedRoots, effectiveRoots, onSaved }: {
+  name: string; view: any; envManaged?: Record<string, string>; savedRoots?: string[]; effectiveRoots?: string[]; onSaved: () => void;
 }) {
   const meta = SERVICES[name];
   const isArrService = name === "radarr" || name === "sonarr";
@@ -218,7 +226,7 @@ function ServiceCard({ name, view, savedRoots, effectiveRoots, onSaved }: {
               <Input value={url} onChange={(e) => setUrl(e.target.value)} placeholder={serviceUrlExample(name).placeholder} spellCheck={false} />
               <FieldDescription>{serviceUrlExample(name).hint}</FieldDescription>
             </Field>
-            <KeyField label={meta.keyLabel} saved={view?.key} value={key} onChange={setKey} />
+            <KeyField label={meta.keyLabel} saved={view?.key} value={key} onChange={setKey} envManagedBy={envManaged?.[`services.${name}.${meta.keyField}`]} />
             <div className="flex gap-2">
               <Button
                 variant="outline"
@@ -566,7 +574,7 @@ export function SettingsPage({ initialSection, initialService, initialAdminTab, 
               {service === "seerr" && <SeerrSection view={view} onSaved={load} />}
               {isService && (
                 <>
-                  <ServiceCard name={service} view={view.services?.[service]} savedRoots={view.roots?.[service] || []} effectiveRoots={view.roots_effective?.[service] || []} onSaved={load} />
+                  <ServiceCard name={service} view={view.services?.[service]} envManaged={view.env_managed || {}} savedRoots={view.roots?.[service] || []} effectiveRoots={view.roots_effective?.[service] || []} onSaved={load} />
                   {(service === "radarr" || service === "sonarr" || service === "tautulli") && (
                     <ApiActionsCard service={service} />
                   )}
