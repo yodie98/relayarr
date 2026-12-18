@@ -10,11 +10,12 @@ use std::sync::{Arc, Mutex};
 use arc_swap::ArcSwap;
 use rand::Rng;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::api_keys::ApiKeyStore;
 use crate::audit::AuditLog;
-use crate::auth::{AdminConfig, LoginRateLimiter, derive_session_secret, hash_password};
+use crate::auth::{
+    AdminConfig, LoginRateLimiter, RevokedSessionStore, derive_session_secret, hash_password,
+};
 use crate::metadata::MetadataClassifier;
 use crate::notify::{Notifier, SmtpSettings};
 use crate::policy::load_policy;
@@ -341,6 +342,9 @@ pub fn load_gateway_runtime(
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .unwrap_or(env_admin_key);
+    if !eff_admin_key.is_empty() && eff_admin_key.len() < 16 {
+        return Err("Admin key must be at least 16 characters".to_string());
+    }
 
     let mut eff_pw_hash = adm
         .and_then(|a| a.get("password_hash"))
@@ -709,8 +713,6 @@ pub fn load_gateway_runtime(
     if admin_enabled {
         let sess_base: Vec<u8> = if let Some(sf) = env_nonempty(env, "RELAYARR_ADMIN_SECRET_FILE") {
             load_secret_file(sf)?.0.into_bytes()
-        } else if !eff_admin_key.is_empty() {
-            Sha256::digest(eff_admin_key.as_bytes()).to_vec()
         } else {
             let sess_path = state_dir.join(".session-secret");
             match fs::read_to_string(&sess_path)
@@ -803,6 +805,9 @@ pub fn load_gateway_runtime(
             .unwrap_or(&state_dir)
             .join("api-keys.json");
         let api_key_store = Arc::new(ApiKeyStore::open(&api_keys_path));
+        let revoked_sessions = Arc::new(RevokedSessionStore::open(
+            state_dir.join(".revoked-sessions.json"),
+        ));
 
         let adm_cfg = AdminConfig::new(
             eff_admin_key,
@@ -819,7 +824,8 @@ pub fn load_gateway_runtime(
             allowed_groups,
             forwardauth_secret,
             Some(api_key_store),
-        );
+        )
+        .with_revoked_sessions(revoked_sessions);
         admin = Some(Arc::new(tokio::sync::RwLock::new(adm_cfg)));
         audit = Some(match existing_audit {
             Some(a) => a,

@@ -170,9 +170,17 @@ pub(super) async fn ep_login(
     resp
 }
 
-pub(super) async fn ep_logout(headers: HeaderMap) -> Response {
+pub(super) async fn ep_logout(
+    State(state): State<Arc<GatewayState>>,
+    headers: HeaderMap,
+) -> Response {
     if let Some(tok) = crate::auth::get_cookie(&headers, COOKIE_NAME) {
-        revoke_session_token(&tok);
+        let active = state.current();
+        if let Some(ref admin_lock) = active.runtime.admin {
+            admin_lock.read().await.revoke_session(&tok);
+        } else {
+            revoke_session_token(&tok);
+        }
     }
     let mut resp = Json(json!({ "ok": true })).into_response();
     resp.headers_mut()
