@@ -37,7 +37,7 @@ services:
       - "${RELAY_PORT:-8791}:${RELAY_PORT:-8791}"
       - "${RELAY_ADMIN_PORT:-8790}:${RELAY_ADMIN_PORT:-8790}"
     environment:
-      RELAY_BIND: "0.0.0.0"
+      RELAY_BIND: "${RELAY_BIND:-0.0.0.0}"
       RELAY_PORT: "${RELAY_PORT:-8791}"
       RELAY_ADMIN_PORT: "${RELAY_ADMIN_PORT:-8790}"
       RELAYARR_STATE_DIR: /var/lib/relayarr

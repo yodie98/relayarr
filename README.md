@@ -208,7 +208,7 @@ Follow https://raw.githubusercontent.com/yodie98/relayarr/main/docs/ai-setup-pro
 
 | Variable | Required | Description |
 | :--- | :--- | :--- |
-| `RELAYARR_STATE_DIR` | Default `/var/lib/relayarr` | Persistent data directory (`uid 10001`). Auto-detects fresh boot and launches the browser first-run setup screen when no auth is configured. |
+| `RELAYARR_STATE_DIR` | Required on bare binary (container/Compose default `/var/lib/relayarr`) | Persistent data directory (`uid 10001`). Required when running `cargo run` / the binary directly; `Dockerfile.gateway` and [`compose.yaml`](compose.yaml) default it to `/var/lib/relayarr`. Auto-detects fresh boot and launches first-run setup when no auth is configured. |
 | `RELAYARR_ADMIN_PASSWORD` / `RELAYARR_ADMIN_PASSWORD_HASH` | Optional | Pre-seed the admin password (otherwise created in the browser on first boot). |
 | `RELAYARR_SETUP_TOKEN` | Optional | Pre-seed the one-time first-run setup token for unattended installs (otherwise a random token is generated and logged once while setup is open). |
 | `RELAYARR_SEERR_KEY` / `RELAYARR_SEERR_KEY_FILE` | Optional | Pre-seed the 32+ char shared Seerr caller key (otherwise auto-generated on first boot). |
@@ -226,11 +226,15 @@ Follow https://raw.githubusercontent.com/yodie98/relayarr/main/docs/ai-setup-pro
 | `RADARR_POLICY_FILE` | Default `/app/config/policy.json` | Optional TMDB ID allowlist (`{"version":"...", "approved_4k_tmdb_ids":[...]}`) checked by the `In approved snapshot` rule condition. The baked-in image file is a 3-title demo (`13377`, `27205`, `533535`); mount your own file to use that condition in production. |
 | `SONARR_URL`, `SONARR_KEY_FILE`, `SONARR_ROOT_FOLDERS` | Optional* | Pre-seed Sonarr upstream URL, backend API key file, and JSON array of allowed root folders. |
 | `TAUTULLI_URL`, `TAUTULLI_KEY_FILE` | Optional | Pre-seed optional Tautulli upstream URL and backend API key file. |
+| `RADARR_TIMEOUT`, `SONARR_TIMEOUT`, `TAUTULLI_TIMEOUT` | Optional | Upstream request timeouts in seconds (defaults: `15` for Radarr/Sonarr, `10` for Tautulli; also configurable live in Settings). |
 | `RELAYARR_OIDC_ISSUER`, `RELAYARR_OIDC_CLIENT_ID`, `RELAYARR_OIDC_AUDIENCE`, `RELAYARR_OIDC_PROVIDER` | Optional | Pre-seed OIDC PKCE SSO (also configurable live in **Settings → Admin → Auth & OIDC**). The redirect URI is the browser origin plus `/admin/ui/`, not a separate base-URL variable. |
 | `RELAYARR_OIDC_ALLOWED_USERS`, `RELAYARR_OIDC_ALLOWED_GROUPS` | Recommended w/ OIDC | Comma-separated emails/usernames/subs or groups allowed to sign in via OIDC. |
 | `RELAYARR_SMTP_HOST`, `RELAYARR_SMTP_PORT`, `RELAYARR_SMTP_USERNAME`, `RELAYARR_SMTP_PASSWORD` / `RELAYARR_SMTP_PASSWORD_FILE`, `RELAYARR_SMTP_FROM`, `RELAYARR_SMTP_TO`, `RELAYARR_SMTP_STARTTLS` | Optional | SMTP alert settings. `RELAYARR_SMTP_PASSWORD` / `RELAYARR_SMTP_PASSWORD_FILE` always takes precedence over any password saved in `settings.json`. |
 | `RELAYARR_TRUST_PROXY` | Optional | Set `true` only behind a trusted reverse proxy to read `X-Forwarded-For` for login rate limiting. |
-| `MCP_TRANSPORT`, `MCP_HOST`, `MCP_PORT`, `RELAYARR_ADMIN_BASE_URL`, `RELAYARR_ADMIN_KEY` | Optional, `relayarr mcp` only | Used by the standalone `relayarr mcp` command (local stdio, or a separate HTTP process). The Compose service does not use them. HTTP MCP in the gateway is the admin port’s `/mcp` path and an API key. |
+| `RUST_LOG` | Optional (default `info`) | Tracing log filter for stdout logs (e.g. `info`, `debug`, `relayarr=debug`). |
+| `MCP_TRANSPORT`, `MCP_HOST`, `MCP_PORT`, `RELAYARR_ADMIN_BASE_URL`, `RELAYARR_ADMIN_KEY` | Optional, `relayarr mcp` only | Used by the standalone `relayarr mcp` command (`stdio` by default, or `MCP_TRANSPORT=streamable-http` binding `127.0.0.1:8788` by default; `relayarr --tcp-check` also defaults to `127.0.0.1:8788`). The Compose service does not use them; built-in gateway MCP is `POST /mcp` on the admin port (`8790`). |
+| `RELAYARR_IMAGE` | Compose-only | Docker Compose image interpolation variable in [`compose.yaml`](compose.yaml) (not read by the `relayarr` binary). |
+| `RELAYARR_DEV_HOME`, `DEV_MOCK_BASE_PORT`, `DEV_GATEWAY_PORT`, `DEV_ADMIN_KEY`, `DEV_ADMIN_PASSWORD`, `DEV_APP_URL`, `DEV_OIDC_PROVIDER`, `DEV_OIDC_ISSUER`, `DEV_OIDC_AUDIENCE`, `DEV_OIDC_CLIENT_ID` | Dev-only (`relayarr dev`) | Isolated local development mode (`relayarr dev [--reset]`) overrides; never used by the production gateway. |
 
 *\*All service URLs, API keys, root folders, OIDC settings, and notifications can be configured directly in the Admin UI — no `.env` file required.*
 

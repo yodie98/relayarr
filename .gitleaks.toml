@@ -4,7 +4,7 @@ title = "Relayarr gitleaks config"
 useDefault = true
 
 [allowlist]
-description = "Synthetic dummy keys in historical unit tests from earlier commits"
+description = "Synthetic dummy keys in unit tests"
 paths = [
-  '''^tests/''',
+  '''^src/tests\.rs$''',
 ]

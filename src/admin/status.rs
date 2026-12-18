@@ -663,6 +663,19 @@ pub(super) async fn ep_setup_check(
         }
     }
 
+    if let Ok(policy) = load_policy(&rt.policy_path) {
+        if policy.is_demo {
+            checks.push(json!({
+                "name": "policy snapshot",
+                "ok": true,
+                "warning": true,
+                "detail": "Loaded policy file is the shipped demo snapshot (example-v1). Mount your own RADARR_POLICY_FILE before relying on the 'In approved snapshot' rule condition.",
+                "group": "gateway",
+                "section": Value::Null,
+            }));
+        }
+    }
+
     if !rt.env_managed.is_empty() {
         let summary: Vec<String> = rt
             .env_managed

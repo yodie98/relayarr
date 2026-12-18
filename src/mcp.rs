@@ -1,4 +1,4 @@
-//! Relayarr MCP server (stdio + Streamable HTTP JSON-RPC 2.0) exposing all 26 `relayarr_*` tools.
+//! Relayarr MCP server (stdio + Streamable HTTP JSON-RPC 2.0) exposing all 27 `relayarr_*` tools.
 //!
 //! Talks strictly to the gateway Admin HTTP API — no direct DB/state access.
 
@@ -173,7 +173,7 @@ pub fn tools_list() -> Vec<Value> {
         ),
         tool_def(
             "relayarr_settings_test",
-            "Test a service connection (radarr|sonarr|tautulli|seerr|tmdb) without saving.",
+            "Test a service connection (radarr|sonarr|tautulli|seerr) without saving.",
             json!({
                 "service": {"type": "string"},
                 "url": {"type": "string"},
