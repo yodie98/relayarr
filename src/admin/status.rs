@@ -639,5 +639,29 @@ pub(super) async fn ep_setup_check(
         }));
     }
 
+    if let Some(ref admin_lock) = rt.admin {
+        let cfg = admin_lock.read().await;
+        if cfg.oidc_enabled() {
+            if cfg.oidc_idp_managed_only() {
+                checks.push(json!({
+                    "name": "oidc access control",
+                    "ok": true,
+                    "warning": true,
+                    "detail": "OIDC access is controlled by the IdP client only; Relayarr has no allowlist.",
+                    "group": "gateway",
+                    "section": "oidc",
+                }));
+            } else {
+                checks.push(json!({
+                    "name": "oidc access control",
+                    "ok": true,
+                    "detail": "Relayarr allowlist active",
+                    "group": "gateway",
+                    "section": "oidc",
+                }));
+            }
+        }
+    }
+
     Json(json!({ "checks": checks, "checked_at": now_secs() })).into_response()
 }

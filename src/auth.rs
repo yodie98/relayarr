@@ -439,6 +439,12 @@ impl AdminConfig {
             && !self.oidc_client_id.is_empty()
     }
 
+    pub fn oidc_idp_managed_only(&self) -> bool {
+        self.oidc_enabled()
+            && self.oidc_allowed_users.is_empty()
+            && self.oidc_allowed_groups.is_empty()
+    }
+
     pub fn oidc_party_matches(&self, claims: &Value) -> bool {
         if self.oidc_client_id.is_empty() {
             return true;
@@ -507,7 +513,7 @@ impl AdminConfig {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                if obj.get("email_verified").and_then(|v| v.as_bool()) != Some(false) {
+                if obj.get("email_verified").and_then(|v| v.as_bool()) == Some(true) {
                     candidates.push(email.to_lowercase());
                 }
             }
@@ -790,6 +796,47 @@ mod tests {
         cfg.oidc_client_id.clear();
         assert!(!cfg.oidc_enabled());
         assert!(cfg.oidc_party_matches(&json!({"sub": "u1"})));
+    }
+
+    #[test]
+    fn oidc_email_allowlist_requires_verified_email_and_allows_idp_managed_mode() {
+        let mut cfg = AdminConfig::new(
+            String::new(),
+            String::new(),
+            false,
+            Vec::new(),
+            Vec::new(),
+            0,
+            "https://idp.example.com".to_string(),
+            "relayarr".to_string(),
+            "relayarr".to_string(),
+            String::new(),
+            Vec::new(),
+            Vec::new(),
+            String::new(),
+            None,
+        );
+        // IdP-managed mode: both allowlists empty -> explicit flag true, allows authenticated token.
+        assert!(cfg.oidc_idp_managed_only());
+        assert!(cfg.oidc_principal_allowed(&json!({"sub": "u1"})));
+
+        // Email allowlist must reject missing or false email_verified.
+        cfg.oidc_allowed_users = vec!["alice@example.com".to_string()];
+        assert!(!cfg.oidc_idp_managed_only());
+        assert!(!cfg.oidc_principal_allowed(&json!({
+            "sub": "u1",
+            "email": "alice@example.com"
+        })));
+        assert!(!cfg.oidc_principal_allowed(&json!({
+            "sub": "u1",
+            "email": "alice@example.com",
+            "email_verified": false
+        })));
+        assert!(cfg.oidc_principal_allowed(&json!({
+            "sub": "u1",
+            "email": "alice@example.com",
+            "email_verified": true
+        })));
     }
 
     #[test]

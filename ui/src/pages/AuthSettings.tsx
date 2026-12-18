@@ -167,10 +167,18 @@ export function AuthSettingsSection({ view, onSaved }: { view: any; onSaved: () 
                 OIDC Single Sign-On
               </CardTitle>
               {oidcEnabled ? (
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-success/30 bg-success/10 px-2 py-0.5 text-[11px] font-medium text-success">
-                  <span className="size-1.5 rounded-full bg-success" />
-                  Enabled · {activeProvider.label}
-                </span>
+                <>
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-success/30 bg-success/10 px-2 py-0.5 text-[11px] font-medium text-success">
+                    <span className="size-1.5 rounded-full bg-success" />
+                    Enabled · {activeProvider.label}
+                  </span>
+                  {!admin.oidc_allowed_users && !admin.oidc_allowed_groups && (
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-[11px] font-medium text-warning">
+                      <AlertTriangle className="size-3" />
+                      IdP-managed only
+                    </span>
+                  )}
+                </>
               ) : (
                 <span className="inline-flex items-center gap-1.5 rounded-full border bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
                   <span className="size-1.5 rounded-full bg-muted-foreground/60" />
@@ -311,12 +319,13 @@ export function AuthSettingsSection({ view, onSaved }: { view: any; onSaved: () 
               </Field>
             </FieldGroup>
 
-            {!oidc.allowed_users.trim() && !oidc.allowed_groups.trim() && (oidc.issuer.trim() || ["google", "microsoft", "okta", "auth0"].includes(provider)) && (
+            {!oidc.allowed_users.trim() && !oidc.allowed_groups.trim() && (oidcEnabled || oidc.issuer.trim() || ["google", "microsoft", "okta", "auth0"].includes(provider)) && (
               <Alert className="border-warning/40 bg-warning/10">
                 <AlertTriangle className="size-4 text-warning" />
                 <AlertDescription className="text-xs">
-                  With both allowlists empty, <strong>any user allowed by your issuer</strong> can sign in as admin.
-                  For shared or public IdPs (Google, Microsoft, Auth0, Okta), always set Allowed users or Allowed groups.
+                  <strong>OIDC access is controlled by the IdP client only; Relayarr has no allowlist.</strong>{" "}
+                  Any user allowed by your issuer for this client can sign in as admin. For shared or public IdPs
+                  (Google, Microsoft, Auth0, Okta), always set Allowed users or Allowed groups.
                 </AlertDescription>
               </Alert>
             )}
