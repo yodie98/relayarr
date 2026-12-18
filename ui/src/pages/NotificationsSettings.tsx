@@ -34,6 +34,7 @@ type ChannelId = "discord" | "ntfy" | "webhook" | "smtp";
 export function NotificationsSection({ view, onSaved }: { view: any; onSaved: () => void }) {
   const notif = view?.notifications || {};
   const smtpSaved = view?.smtp || {};
+  const smtpPwEnvVar: string | undefined = view?.env_managed?.["smtp.password"];
 
   const [events, setEvents] = useState({
     blocked: notif.events?.blocked !== false,
@@ -181,7 +182,9 @@ export function NotificationsSection({ view, onSaved }: { view: any; onSaved: ()
     setSaving(true);
     try {
       if (clear) {
-        await api.saveSettings({ smtp: { host: null, username: null, password: null, from: null, to: null } });
+        const clearPatch: Record<string, null> = { host: null, username: null, from: null, to: null };
+        if (!smtpPwEnvVar) clearPatch.password = null;
+        await api.saveSettings({ smtp: clearPatch });
         toast.success("SMTP cleared");
       } else {
         const to = smtp.to.split(/[\n,]/).map((x) => x.trim()).filter(Boolean);
@@ -509,12 +512,16 @@ export function NotificationsSection({ view, onSaved }: { view: any; onSaved: ()
               <Input value={smtp.username} onChange={(e) => setSmtp({ ...smtp, username: e.target.value })} />
             </Field>
             <Field>
-              <FieldLabel>Password</FieldLabel>
+              <FieldLabel className="flex flex-wrap items-center gap-2">
+                Password
+                {smtpPwEnvVar && <Badge variant="secondary" className="font-mono text-[10px]">Managed by {smtpPwEnvVar}</Badge>}
+              </FieldLabel>
               <Input
                 type="password"
                 value={smtp.password}
+                disabled={Boolean(smtpPwEnvVar)}
                 onChange={(e) => setSmtp({ ...smtp, password: e.target.value })}
-                placeholder={smtpSaved.password_set ? "Saved •••• (blank keeps it)" : "SMTP password"}
+                placeholder={smtpPwEnvVar ? `Managed by ${smtpPwEnvVar}` : smtpSaved.password_set ? "Saved •••• (blank keeps it)" : "SMTP password"}
                 autoComplete="new-password"
               />
             </Field>

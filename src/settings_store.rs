@@ -777,6 +777,10 @@ impl SettingsStore {
     }
 
     pub fn update(&self, patch: &Value) -> Result<Value, String> {
+        self.update_excluding(patch, &[])
+    }
+
+    pub fn update_excluding(&self, patch: &Value, exclude_paths: &[&str]) -> Result<Value, String> {
         validate_patch(patch)?;
         let mut guard = self.data.write().unwrap();
         let mut new = guard.clone();
@@ -1005,6 +1009,10 @@ impl SettingsStore {
             }
         }
 
+        for path in exclude_paths {
+            strip_setting_path(&mut new, path);
+        }
+
         let serialized = serde_json::to_string_pretty(&new).map_err(|e| e.to_string())?;
         atomic_write_0600(&self.path, &serialized, true).map_err(|e| e.to_string())?;
         *guard = new.clone();
@@ -1165,5 +1173,36 @@ impl SettingsStore {
             view["admin"] = adm;
         }
         view
+    }
+}
+
+fn strip_setting_path(root: &mut Value, path: &str) {
+    let parts: Vec<&str> = path.split('.').collect();
+    match parts.as_slice() {
+        ["admin", field] => {
+            if let Some(obj) = root.get_mut("admin").and_then(|v| v.as_object_mut()) {
+                obj.remove(*field);
+            }
+        }
+        ["gateway", field] => {
+            if let Some(obj) = root.get_mut("gateway").and_then(|v| v.as_object_mut()) {
+                obj.insert((*field).to_string(), Value::String(String::new()));
+            }
+        }
+        ["smtp", field] => {
+            if let Some(obj) = root.get_mut("smtp").and_then(|v| v.as_object_mut()) {
+                obj.insert((*field).to_string(), Value::String(String::new()));
+            }
+        }
+        ["services", svc, field] => {
+            if let Some(obj) = root
+                .get_mut("services")
+                .and_then(|v| v.get_mut(*svc))
+                .and_then(|v| v.as_object_mut())
+            {
+                obj.insert((*field).to_string(), Value::String(String::new()));
+            }
+        }
+        _ => {}
     }
 }

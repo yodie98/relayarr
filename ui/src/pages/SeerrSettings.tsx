@@ -60,6 +60,7 @@ function enrollmentBase(view: any): string {
 
 export function SeerrSection({ view, onSaved }: { view: any; onSaved: () => void }) {
   const saved = view?.seerr || {};
+  const envManaged: Record<string, string> = view?.env_managed || {};
   const [url, setUrl] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [busy, setBusy] = useState("");
@@ -367,6 +368,8 @@ export function SeerrSection({ view, onSaved }: { view: any; onSaved: () => void
               {rowStates.map(({ svc, data, entries, isTautulli, matched, matchedDefault, allGood, repairable, canConfigure, backendReady }) => {
                 const proxyUrl = proxyBase ? `${proxyBase}${svc.mount}` : "";
                 const ownKey = !!view?.services?.[svc.id]?.caller_key?.override_set;
+                const svcCallerEnvVar = envManaged[`services.${svc.id}.caller_key`];
+                const callerKeyEnvVar = svcCallerEnvVar || (!ownKey ? envManaged["gateway.seerr_key"] : undefined);
                 const keyService = svc.id;
                 const shownKey = revealed[svc.id] || "";
                 const isOpen = expanded[svc.id] ?? !reachable;
@@ -497,9 +500,14 @@ export function SeerrSection({ view, onSaved }: { view: any; onSaved: () => void
                         </div>
 
                         <div className="min-w-0 space-y-1">
-                          <span className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-                            {ownKey ? `${svc.label} caller key` : sharedSet ? "Shared Seerr key" : `${svc.label} caller key`}
-                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                              {ownKey || svcCallerEnvVar ? `${svc.label} caller key` : sharedSet ? "Shared Seerr key" : `${svc.label} caller key`}
+                            </span>
+                            {callerKeyEnvVar && (
+                              <Badge variant="secondary" className="font-mono text-[10px]">Managed by {callerKeyEnvVar}</Badge>
+                            )}
+                          </div>
                           <div className="flex items-center gap-1.5 rounded-md border bg-background px-2.5 py-1.5">
                             <span className={cn("min-w-0 flex-1 truncate font-mono text-xs", !shownKey && "tracking-widest text-muted-foreground")}>
                               {shownKey || "••••••••••••••••••••"}
@@ -527,7 +535,8 @@ export function SeerrSection({ view, onSaved }: { view: any; onSaved: () => void
                               variant="ghost"
                               size="icon-xs"
                               aria-label={`Roll ${svc.label} key`}
-                              disabled={!backendReady || busy === "roll"}
+                              disabled={!backendReady || busy === "roll" || Boolean(svcCallerEnvVar)}
+                              title={svcCallerEnvVar ? `Managed by ${svcCallerEnvVar}` : undefined}
                               onClick={() => setRollFor(svc.id)}
                             >
                               <KeyRound className="size-3.5" />

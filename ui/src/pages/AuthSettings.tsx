@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -30,6 +31,20 @@ import { api } from "@/api";
 
 export function AuthSettingsSection({ view, onSaved }: { view: any; onSaved: () => void }) {
   const admin = view?.admin || {};
+  const envManaged: Record<string, string> = view?.env_managed || {};
+  const oidcEnv = {
+    issuer: envManaged["admin.oidc_issuer"],
+    client_id: envManaged["admin.oidc_client_id"],
+    audience: envManaged["admin.oidc_audience"],
+    provider: envManaged["admin.oidc_provider"],
+    allowed_users: envManaged["admin.oidc_allowed_users"],
+    allowed_groups: envManaged["admin.oidc_allowed_groups"],
+  };
+  const anyCoreOidcEnv = Boolean(oidcEnv.issuer || oidcEnv.client_id || oidcEnv.audience);
+  const allOidcEnv = Boolean(
+    oidcEnv.issuer && oidcEnv.client_id && oidcEnv.audience && oidcEnv.provider && oidcEnv.allowed_users && oidcEnv.allowed_groups
+  );
+  const pwEnvVar = envManaged["admin.password_hash"];
   const appBase = String(view?.app?.effective_url || view?.app?.url || "").trim().replace(/\/+$/, "").replace(/\/mcp$/, "") || window.location.origin;
   const redirectUri = `${appBase}/admin/ui/`;
 
@@ -84,16 +99,14 @@ export function AuthSettingsSection({ view, onSaved }: { view: any; onSaved: () 
     setSavingOidc(true);
     try {
       const audience = oidc.audience.trim() || oidc.client_id.trim() || null;
-      await api.saveSettings({
-        admin: {
-          oidc_issuer: oidc.issuer.trim() || null,
-          oidc_client_id: oidc.client_id.trim() || null,
-          oidc_audience: audience,
-          oidc_provider: provider || null,
-          oidc_allowed_users: oidc.allowed_users.trim() || null,
-          oidc_allowed_groups: oidc.allowed_groups.trim() || null,
-        },
-      });
+      const adminPatch: Record<string, string | null> = {};
+      if (!oidcEnv.issuer) adminPatch.oidc_issuer = oidc.issuer.trim() || null;
+      if (!oidcEnv.client_id) adminPatch.oidc_client_id = oidc.client_id.trim() || null;
+      if (!oidcEnv.audience) adminPatch.oidc_audience = audience;
+      if (!oidcEnv.provider) adminPatch.oidc_provider = provider || null;
+      if (!oidcEnv.allowed_users) adminPatch.oidc_allowed_users = oidc.allowed_users.trim() || null;
+      if (!oidcEnv.allowed_groups) adminPatch.oidc_allowed_groups = oidc.allowed_groups.trim() || null;
+      await api.saveSettings({ admin: adminPatch });
       toast.success("OIDC saved");
       onSaved();
     } catch (err) {
@@ -106,16 +119,14 @@ export function AuthSettingsSection({ view, onSaved }: { view: any; onSaved: () 
   async function disableOidc() {
     setSavingOidc(true);
     try {
-      await api.saveSettings({
-        admin: {
-          oidc_issuer: null,
-          oidc_client_id: null,
-          oidc_audience: null,
-          oidc_provider: null,
-          oidc_allowed_users: null,
-          oidc_allowed_groups: null,
-        },
-      });
+      const adminPatch: Record<string, null> = {};
+      if (!oidcEnv.issuer) adminPatch.oidc_issuer = null;
+      if (!oidcEnv.client_id) adminPatch.oidc_client_id = null;
+      if (!oidcEnv.audience) adminPatch.oidc_audience = null;
+      if (!oidcEnv.provider) adminPatch.oidc_provider = null;
+      if (!oidcEnv.allowed_users) adminPatch.oidc_allowed_users = null;
+      if (!oidcEnv.allowed_groups) adminPatch.oidc_allowed_groups = null;
+      await api.saveSettings({ admin: adminPatch });
       setDisableOpen(false);
       toast.success("OIDC disabled");
       onSaved();
@@ -188,7 +199,7 @@ export function AuthSettingsSection({ view, onSaved }: { view: any; onSaved: () 
             </div>
             <CardDescription>PKCE public client sign-in with your identity provider.</CardDescription>
           </div>
-          {oidcEnabled && (
+          {oidcEnabled && !anyCoreOidcEnv && (
             <Button
               type="button"
               variant="ghost"
@@ -219,7 +230,10 @@ export function AuthSettingsSection({ view, onSaved }: { view: any; onSaved: () 
 
             {/* Visual provider picker */}
             <div className="space-y-2">
-              <span className="text-sm font-medium">Identity provider</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-medium">Identity provider</span>
+                {oidcEnv.provider && <Badge variant="secondary" className="font-mono text-[10px]">Managed by {oidcEnv.provider}</Badge>}
+              </div>
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                 {OIDC_PROVIDERS.map((p) => {
                   const selected = provider === p.id;
@@ -227,9 +241,10 @@ export function AuthSettingsSection({ view, onSaved }: { view: any; onSaved: () 
                     <button
                       key={p.id}
                       type="button"
+                      disabled={Boolean(oidcEnv.provider)}
                       onClick={() => pickProvider(p.id)}
                       className={cn(
-                        "flex items-center gap-2.5 rounded-lg border px-3 py-2.5 text-left text-xs font-medium transition-colors",
+                        "flex items-center gap-2.5 rounded-lg border px-3 py-2.5 text-left text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60",
                         selected
                           ? "border-primary bg-primary/5 text-foreground"
                           : "bg-card text-muted-foreground hover:bg-muted/40 hover:text-foreground"
@@ -254,20 +269,28 @@ export function AuthSettingsSection({ view, onSaved }: { view: any; onSaved: () 
             {/* OIDC endpoints */}
             <FieldGroup className="grid gap-4 md:grid-cols-2">
               <Field className="md:col-span-2">
-                <FieldLabel htmlFor="oidc-issuer">Issuer URL</FieldLabel>
+                <FieldLabel htmlFor="oidc-issuer" className="flex flex-wrap items-center gap-2">
+                  Issuer URL
+                  {oidcEnv.issuer && <Badge variant="secondary" className="font-mono text-[10px]">Managed by {oidcEnv.issuer}</Badge>}
+                </FieldLabel>
                 <Input
                   id="oidc-issuer"
                   value={oidc.issuer}
+                  disabled={Boolean(oidcEnv.issuer)}
                   onChange={(e) => setOidc({ ...oidc, issuer: e.target.value })}
                   placeholder={activeProvider.issuer || "https://auth.example.com"}
                   spellCheck={false}
                 />
               </Field>
               <Field>
-                <FieldLabel htmlFor="oidc-client">Client ID</FieldLabel>
+                <FieldLabel htmlFor="oidc-client" className="flex flex-wrap items-center gap-2">
+                  Client ID
+                  {oidcEnv.client_id && <Badge variant="secondary" className="font-mono text-[10px]">Managed by {oidcEnv.client_id}</Badge>}
+                </FieldLabel>
                 <Input
                   id="oidc-client"
                   value={oidc.client_id}
+                  disabled={Boolean(oidcEnv.client_id)}
                   onChange={(e) => {
                     const nextCid = e.target.value;
                     setOidc((prev) => ({
@@ -282,10 +305,14 @@ export function AuthSettingsSection({ view, onSaved }: { view: any; onSaved: () 
                 />
               </Field>
               <Field>
-                <FieldLabel htmlFor="oidc-audience">Audience</FieldLabel>
+                <FieldLabel htmlFor="oidc-audience" className="flex flex-wrap items-center gap-2">
+                  Audience
+                  {oidcEnv.audience && <Badge variant="secondary" className="font-mono text-[10px]">Managed by {oidcEnv.audience}</Badge>}
+                </FieldLabel>
                 <Input
                   id="oidc-audience"
                   value={oidc.audience}
+                  disabled={Boolean(oidcEnv.audience)}
                   onChange={(e) => setOidc({ ...oidc, audience: e.target.value })}
                   placeholder={oidc.client_id || "Defaults to Client ID"}
                   className="font-mono text-xs"
@@ -294,10 +321,14 @@ export function AuthSettingsSection({ view, onSaved }: { view: any; onSaved: () 
                 <FieldDescription>Usually identical to Client ID.</FieldDescription>
               </Field>
               <Field>
-                <FieldLabel htmlFor="oidc-allowed-users">Allowed users</FieldLabel>
+                <FieldLabel htmlFor="oidc-allowed-users" className="flex flex-wrap items-center gap-2">
+                  Allowed users
+                  {oidcEnv.allowed_users && <Badge variant="secondary" className="font-mono text-[10px]">Managed by {oidcEnv.allowed_users}</Badge>}
+                </FieldLabel>
                 <Input
                   id="oidc-allowed-users"
                   value={oidc.allowed_users}
+                  disabled={Boolean(oidcEnv.allowed_users)}
                   onChange={(e) => setOidc({ ...oidc, allowed_users: e.target.value })}
                   placeholder="you@example.com, sub-id"
                   className="font-mono text-xs"
@@ -306,10 +337,14 @@ export function AuthSettingsSection({ view, onSaved }: { view: any; onSaved: () 
                 <FieldDescription>Comma-separated emails, usernames, or subject IDs.</FieldDescription>
               </Field>
               <Field>
-                <FieldLabel htmlFor="oidc-allowed-groups">Allowed groups</FieldLabel>
+                <FieldLabel htmlFor="oidc-allowed-groups" className="flex flex-wrap items-center gap-2">
+                  Allowed groups
+                  {oidcEnv.allowed_groups && <Badge variant="secondary" className="font-mono text-[10px]">Managed by {oidcEnv.allowed_groups}</Badge>}
+                </FieldLabel>
                 <Input
                   id="oidc-allowed-groups"
                   value={oidc.allowed_groups}
+                  disabled={Boolean(oidcEnv.allowed_groups)}
                   onChange={(e) => setOidc({ ...oidc, allowed_groups: e.target.value })}
                   placeholder="admins, homelab-admin"
                   className="font-mono text-xs"
@@ -331,7 +366,7 @@ export function AuthSettingsSection({ view, onSaved }: { view: any; onSaved: () 
             )}
 
             <div className="flex items-center gap-2">
-              <Button type="submit" size="sm" disabled={savingOidc}>
+              <Button type="submit" size="sm" disabled={savingOidc || allOidcEnv}>
                 {savingOidc ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />}
                 Save OIDC
               </Button>
@@ -361,13 +396,18 @@ export function AuthSettingsSection({ view, onSaved }: { view: any; onSaved: () 
                     Not set
                   </span>
                 )}
+                {pwEnvVar && <Badge variant="secondary" className="font-mono text-[10px]">Managed by {pwEnvVar}</Badge>}
               </div>
               <p className="text-xs text-muted-foreground">
-                {admin.password_set ? "Fallback login alongside OIDC. Changing signs out other sessions." : "No local password yet. Any signed-in full admin can set the first one."}
+                {pwEnvVar
+                  ? `Managed by ${pwEnvVar}. Update the environment variable to change it.`
+                  : admin.password_set
+                    ? "Fallback login alongside OIDC. Changing signs out other sessions."
+                    : "No local password yet. Any signed-in full admin can set the first one."}
               </p>
             </div>
           </div>
-          <Button type="button" variant="outline" size="sm" onClick={() => setPwOpen(true)}>
+          <Button type="button" variant="outline" size="sm" disabled={Boolean(pwEnvVar)} onClick={() => setPwOpen(true)}>
             <KeyRound className="size-3.5" /> {admin.password_set ? "Change password" : "Set password"}
           </Button>
         </CardContent>
