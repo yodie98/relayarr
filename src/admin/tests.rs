@@ -1,0 +1,271 @@
+use super::*;
+
+mod seerr_enrollment_tests {
+    use super::*;
+
+    fn target() -> SeerrTarget {
+        SeerrTarget {
+            hostname: "relayarr.example.com".into(),
+            port: 8791,
+            use_ssl: true,
+            url_base: "/radarr".into(),
+            api_key: "caller-key".into(),
+        }
+    }
+
+    #[test]
+    fn seerr_enrollment_requires_a_matching_default() {
+        let elsewhere = json!([{
+            "hostname": "radarr",
+            "port": 7878,
+            "useSsl": false,
+            "baseUrl": "",
+            "apiKey": "other",
+            "isDefault": true
+        }]);
+        let (ok, detail) =
+            describe_seerr_enrollment("radarr", elsewhere.as_array().unwrap(), &target());
+        assert!(!ok, "{detail}");
+        assert!(detail.contains("does not point"));
+
+        let not_default = json!([{
+            "hostname": "relayarr.example.com",
+            "port": 8791,
+            "useSsl": true,
+            "baseUrl": "/radarr",
+            "apiKey": "caller-key",
+            "isDefault": false
+        }]);
+        let (ok, detail) =
+            describe_seerr_enrollment("radarr", not_default.as_array().unwrap(), &target());
+        assert!(!ok, "{detail}");
+        assert!(detail.contains("not the default"));
+
+        let good = json!([{
+            "hostname": "relayarr.example.com",
+            "port": 8791,
+            "useSsl": true,
+            "baseUrl": "/radarr",
+            "apiKey": "caller-key",
+            "isDefault": true
+        }]);
+        let (ok, detail) = describe_seerr_enrollment("radarr", good.as_array().unwrap(), &target());
+        assert!(ok, "{detail}");
+        assert_eq!(detail, "Default at relayarr.example.com:8791/radarr");
+
+        let (ok, detail) = describe_seerr_enrollment("radarr", &[], &target());
+        assert!(!ok);
+        assert_eq!(detail, "Not added in Seerr");
+    }
+
+    #[test]
+    fn admin_csrf_blocks_cross_origin_and_missing_origin_cookie_mutations() {
+        let uri: Uri = "/admin/api/settings".parse().unwrap();
+
+        // Safe GET is never blocked
+        let mut h = HeaderMap::new();
+        h.insert(http::header::HOST, "relayarr.local:8791".parse().unwrap());
+        h.insert(
+            http::header::ORIGIN,
+            "https://evil.example".parse().unwrap(),
+        );
+        h.insert("sec-fetch-site", "cross-site".parse().unwrap());
+        assert!(check_admin_csrf(&Method::GET, uri.path(), &h, &uri).is_ok());
+
+        // Same-origin POST with matching Origin and Sec-Fetch-Site succeeds
+        let mut h = HeaderMap::new();
+        h.insert(http::header::HOST, "relayarr.local:8791".parse().unwrap());
+        h.insert(
+            http::header::ORIGIN,
+            "http://relayarr.local:8791".parse().unwrap(),
+        );
+        h.insert("sec-fetch-site", "same-origin".parse().unwrap());
+        h.insert(
+            http::header::COOKIE,
+            "relayarr_admin_session=tok".parse().unwrap(),
+        );
+        assert!(check_admin_csrf(&Method::POST, uri.path(), &h, &uri).is_ok());
+
+        // Cross-origin Origin is rejected
+        let mut h = HeaderMap::new();
+        h.insert(http::header::HOST, "relayarr.local:8791".parse().unwrap());
+        h.insert(http::header::ORIGIN, "http://evil.example".parse().unwrap());
+        h.insert(
+            http::header::COOKIE,
+            "relayarr_admin_session=tok".parse().unwrap(),
+        );
+        assert!(check_admin_csrf(&Method::PUT, uri.path(), &h, &uri).is_err());
+
+        // Null Origin is rejected
+        let mut h = HeaderMap::new();
+        h.insert(http::header::HOST, "relayarr.local:8791".parse().unwrap());
+        h.insert(http::header::ORIGIN, "null".parse().unwrap());
+        assert!(check_admin_csrf(&Method::POST, uri.path(), &h, &uri).is_err());
+
+        // Same-site sibling subdomain (Sec-Fetch-Site: same-site) is rejected
+        let mut h = HeaderMap::new();
+        h.insert(http::header::HOST, "relayarr.example.com".parse().unwrap());
+        h.insert("sec-fetch-site", "same-site".parse().unwrap());
+        h.insert(
+            http::header::COOKIE,
+            "relayarr_admin_session=tok".parse().unwrap(),
+        );
+        assert!(check_admin_csrf(&Method::DELETE, uri.path(), &h, &uri).is_err());
+
+        // Cookie-only mutation over HTTP with Host but no Origin/Referer/Sec-Fetch-Site is rejected
+        let mut h = HeaderMap::new();
+        h.insert(http::header::HOST, "relayarr.local:8791".parse().unwrap());
+        h.insert(
+            http::header::COOKIE,
+            "relayarr_admin_session=tok".parse().unwrap(),
+        );
+        assert!(check_admin_csrf(&Method::POST, uri.path(), &h, &uri).is_err());
+
+        // API key mutation without browser headers is allowed
+        let mut h = HeaderMap::new();
+        h.insert(http::header::HOST, "relayarr.local:8791".parse().unwrap());
+        h.insert("x-relayarr-admin-key", "k".repeat(32).parse().unwrap());
+        assert!(check_admin_csrf(&Method::POST, uri.path(), &h, &uri).is_ok());
+
+        // Referer fallback matches same origin and rejects foreign origin
+        let mut h = HeaderMap::new();
+        h.insert(http::header::HOST, "relayarr.local:8791".parse().unwrap());
+        h.insert(
+            http::header::REFERER,
+            "http://relayarr.local:8791/admin/ui/".parse().unwrap(),
+        );
+        h.insert(
+            http::header::COOKIE,
+            "relayarr_admin_session=tok".parse().unwrap(),
+        );
+        assert!(check_admin_csrf(&Method::POST, uri.path(), &h, &uri).is_ok());
+
+        h.insert(
+            http::header::REFERER,
+            "http://evil.example/page".parse().unwrap(),
+        );
+        assert!(check_admin_csrf(&Method::POST, uri.path(), &h, &uri).is_err());
+    }
+
+    #[tokio::test]
+    async fn settings_put_rejects_direct_password_hash_overwrite() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use std::os::unix::fs::PermissionsExt;
+        use tempfile::TempDir;
+        use tower::ServiceExt;
+
+        let dir = TempDir::new().unwrap();
+        let admin_key = "a".repeat(40);
+        let key_path = dir.path().join("admin-key");
+        fs::write(&key_path, &admin_key).unwrap();
+        fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let mut env = HashMap::new();
+        env.insert(
+            "RELAYARR_STATE_DIR".into(),
+            dir.path().to_string_lossy().to_string(),
+        );
+        env.insert(
+            "RELAYARR_ADMIN_KEY_FILE".into(),
+            key_path.to_string_lossy().to_string(),
+        );
+        let state = Arc::new(GatewayState::new(env).expect("gateway init"));
+        let app = build_admin_router(Arc::clone(&state));
+
+        let fake_hash = hash_password("new-password-123");
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/admin/api/settings")
+                    .header("X-Relayarr-Admin-Key", &admin_key)
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({ "admin": { "password_hash": fake_hash } }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let snap = state.current().runtime.settings_store.snapshot();
+        assert_eq!(
+            snap["admin"]
+                .get("password_hash")
+                .and_then(|v| v.as_str())
+                .unwrap_or(""),
+            ""
+        );
+    }
+
+    #[test]
+    fn request_host_header_ignores_forwarded_host_without_trust_proxy() {
+        let uri: Uri = "/admin/api/settings".parse().unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            http::header::HOST,
+            "relayarr.internal:8791".parse().unwrap(),
+        );
+        headers.insert("x-forwarded-host", "spoofed.example.com".parse().unwrap());
+        if !trust_proxy_headers() {
+            assert_eq!(
+                request_host_header(&headers, &uri),
+                "relayarr.internal:8791"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn admin_security_headers_applied_only_to_admin_surface() {
+        use tower::ServiceExt;
+
+        let app = Router::new()
+            .route("/admin/ui/", get(|| async { "ok" }))
+            .route("/admin/api/auth/session", get(|| async { "ok" }))
+            .route("/radarr/api/v3/system/status", get(|| async { "ok" }))
+            .layer(middleware::from_fn(admin_security_headers_middleware));
+
+        for path in ["/admin/ui/", "/admin/api/auth/session"] {
+            let req = Request::builder()
+                .uri(path)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(
+                resp.headers()
+                    .get(http::header::X_CONTENT_TYPE_OPTIONS)
+                    .unwrap(),
+                "nosniff"
+            );
+            assert_eq!(
+                resp.headers().get(http::header::X_FRAME_OPTIONS).unwrap(),
+                "DENY"
+            );
+            assert_eq!(
+                resp.headers().get(http::header::REFERRER_POLICY).unwrap(),
+                "no-referrer"
+            );
+            let csp = resp
+                .headers()
+                .get(http::header::CONTENT_SECURITY_POLICY)
+                .unwrap()
+                .to_str()
+                .unwrap();
+            assert!(csp.contains("frame-ancestors 'none'"));
+            assert!(csp.contains("object-src 'none'"));
+        }
+
+        let req = Request::builder()
+            .uri("/radarr/api/v3/system/status")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert!(resp.headers().get(http::header::X_FRAME_OPTIONS).is_none());
+        assert!(
+            resp.headers()
+                .get(http::header::CONTENT_SECURITY_POLICY)
+                .is_none()
+        );
+    }
+}
