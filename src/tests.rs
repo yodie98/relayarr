@@ -2900,3 +2900,291 @@ async fn test_env_secrets_precedence_and_rotation() {
         .unwrap();
     assert_eq!(new_resp.status(), StatusCode::OK);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn test_startup_summary_and_proxy_admin_logging() {
+    use std::io::Write;
+    use std::sync::Mutex;
+
+    #[derive(Clone, Default)]
+    struct SharedBuf(Arc<Mutex<Vec<u8>>>);
+    impl Write for SharedBuf {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for SharedBuf {
+        type Writer = SharedBuf;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    let random_key = || {
+        let mut buf = [0u8; 20];
+        rand::Rng::fill_bytes(&mut rand::rng(), &mut buf);
+        buf.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    };
+    let local_url =
+        |scheme: &str, addr: std::net::SocketAddr, path: &str| format!("{scheme}://{addr}{path}");
+
+    // Mock live Radarr backend
+    let radarr_mock = Router::new().route(
+        "/api/v3/movie",
+        get(|| async { Json(json!([{"id": 1, "title": "Dune"}])) }),
+    );
+    let r_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let r_addr = r_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(r_listener, radarr_mock).await;
+    });
+
+    // Bind and immediately drop a TCP listener to get an unreachable port for Sonarr
+    let dead_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_addr = dead_listener.local_addr().unwrap();
+    drop(dead_listener);
+
+    let dir = TempDir::new().unwrap();
+    let admin_key = random_key();
+    let r_caller = random_key();
+    let r_backend = random_key();
+    let s_caller = random_key();
+    let s_backend = random_key();
+
+    let mut env = HashMap::new();
+    env.insert(
+        "RELAYARR_STATE_DIR".into(),
+        dir.path().to_string_lossy().to_string(),
+    );
+    env.insert(
+        "RADARR_POLICY_FILE".into(),
+        repo_policy_path().to_string_lossy().to_string(),
+    );
+    env.insert(
+        "RELAYARR_ADMIN_KEY_FILE".into(),
+        write_secret(&dir, "admin", &admin_key),
+    );
+    env.insert("RADARR_URL".into(), local_url("http", r_addr, "/api/v3"));
+    env.insert(
+        "RADARR_CALLER_KEY_FILE".into(),
+        write_secret(&dir, "r-caller", &r_caller),
+    );
+    env.insert(
+        "RADARR_KEY_FILE".into(),
+        write_secret(&dir, "r-backend", &r_backend),
+    );
+    env.insert("SONARR_URL".into(), local_url("http", dead_addr, "/api/v3"));
+    env.insert(
+        "SONARR_CALLER_KEY_FILE".into(),
+        write_secret(&dir, "s-caller", &s_caller),
+    );
+    env.insert(
+        "SONARR_KEY_FILE".into(),
+        write_secret(&dir, "s-backend", &s_backend),
+    );
+    env.insert("RELAY_PORT".into(), "8791".into());
+    env.insert("RELAY_ADMIN_PORT".into(), "8790".into());
+    env.insert("RELAYARR_TRUST_PROXY".into(), "true".into());
+
+    let state = Arc::new(GatewayState::new(env.clone()).expect("gateway init"));
+    let plan = super::parse_listeners(&env).unwrap();
+
+    // 1. Startup summary lists configured backends and includes no secrets.
+    let summary = super::format_startup_summary(&state.current().runtime, &plan);
+    let summary_text = summary.join("\n");
+    assert!(summary_text.contains("data plane on"), "{summary_text}");
+    assert!(summary_text.contains("admin plane on"), "{summary_text}");
+    assert!(summary_text.contains("state_dir:"), "{summary_text}");
+    assert!(
+        summary_text.contains(&format!(
+            "radarr: configured ({})",
+            local_url("http", r_addr, "/api/v3")
+        )),
+        "{summary_text}"
+    );
+    assert!(
+        summary_text.contains(&format!(
+            "sonarr: configured ({})",
+            local_url("http", dead_addr, "/api/v3")
+        )),
+        "{summary_text}"
+    );
+    assert!(
+        summary_text.contains("tautulli: not configured"),
+        "{summary_text}"
+    );
+    assert!(
+        summary_text.contains("seerr: not configured"),
+        "{summary_text}"
+    );
+    assert!(summary_text.contains("rules: 0 enabled"), "{summary_text}");
+    assert!(summary_text.contains("mcp: off"), "{summary_text}");
+    assert!(
+        summary_text.contains("RELAYARR_TRUST_PROXY: on"),
+        "{summary_text}"
+    );
+    for secret in [&admin_key, &r_caller, &r_backend, &s_caller, &s_backend] {
+        assert!(
+            !summary_text.contains(secret.as_str()),
+            "secret leaked in summary"
+        );
+    }
+
+    // Install a thread-local plain-text tracing subscriber matching main.rs.
+    let buf = SharedBuf::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::new("info"))
+        .with_ansi(false)
+        .without_time()
+        .with_target(false)
+        .with_writer(buf.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let take_logs = || {
+        let mut locked = buf.0.lock().unwrap();
+        let out = String::from_utf8(locked.clone()).unwrap();
+        locked.clear();
+        out
+    };
+
+    let app = build_router(Arc::clone(&state));
+
+    // 2. Successful data-plane GET with apikey query param logs 1 INFO line, strips apikey, no ANSI.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/radarr/api/v3/movie?apikey={r_caller}&tmdbId=550"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let logs = take_logs();
+    let lines: Vec<&str> = logs.lines().collect();
+    assert_eq!(lines.len(), 1, "expected 1 log line, got: {logs:?}");
+    let line = lines[0];
+    assert!(line.contains("INFO"), "{line}");
+    assert!(
+        line.contains("radarr GET /api/v3/movie?tmdbId=550 200 "),
+        "{line}"
+    );
+    assert!(line.ends_with("ms"), "{line}");
+    assert!(!line.contains('\x1b'), "must not contain ANSI: {line}");
+    assert!(!line.contains(&r_caller), "query key leaked: {line}");
+    assert!(!line.contains(&r_backend), "backend key leaked: {line}");
+
+    // 2b. Proxied call sending both apikey query param and X-Api-Key header logs 1 line, leaking neither secret.
+    let query_secret = random_key();
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/radarr/api/v3/movie?apikey={query_secret}&tmdbId=550"
+                ))
+                .header("X-Api-Key", &r_caller)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    let logs = take_logs();
+    let lines: Vec<&str> = logs.lines().collect();
+    assert_eq!(lines.len(), 1, "expected 1 log line, got: {logs:?}");
+    let line = lines[0];
+    assert!(line.contains("WARN"), "{line}");
+    assert!(
+        line.contains("radarr GET /api/v3/movie?tmdbId=550 401 "),
+        "{line}"
+    );
+    assert!(!line.contains(&query_secret), "query key leaked: {line}");
+    assert!(!line.contains(&r_caller), "header key leaked: {line}");
+    assert!(!line.contains(&r_backend), "backend key leaked: {line}");
+
+    // 3. Failed upstream call produces a WARN or ERROR line and no secret.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/sonarr/api/v3/series")
+                .header("X-Api-Key", &s_caller)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(resp.status().is_server_error(), "status {}", resp.status());
+    let logs = take_logs();
+    let lines: Vec<&str> = logs.lines().collect();
+    assert_eq!(lines.len(), 1, "expected 1 log line, got: {logs:?}");
+    let line = lines[0];
+    assert!(line.contains("ERROR") || line.contains("WARN"), "{line}");
+    assert!(line.contains("sonarr GET /api/v3/series "), "{line}");
+    assert!(!line.contains(&s_caller), "caller key leaked: {line}");
+    assert!(!line.contains(&s_backend), "backend key leaked: {line}");
+
+    // 4. Successful admin GET produces no access line.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/admin/api/status")
+                .header("X-Relayarr-Admin-Key", &admin_key)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let logs = take_logs();
+    assert!(
+        logs.trim().is_empty(),
+        "successful admin GET should not log, got: {logs:?}"
+    );
+
+    // 5. Admin mutation logs INFO and unauthorized admin request logs WARN, without secrets.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/admin/api/settings")
+                .header("X-Relayarr-Admin-Key", &admin_key)
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"runtime":{"radarr_timeout":18}}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let logs = take_logs();
+    assert!(
+        logs.contains("INFO") && logs.contains("admin PUT /admin/api/settings 200 "),
+        "{logs:?}"
+    );
+    assert!(!logs.contains(&admin_key), "admin key leaked: {logs:?}");
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/admin/api/status")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    let logs = take_logs();
+    assert!(
+        logs.contains("WARN") && logs.contains("admin GET /admin/api/status 401 "),
+        "{logs:?}"
+    );
+}
