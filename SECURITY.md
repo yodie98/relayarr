@@ -9,6 +9,7 @@ Relayarr is designed as a narrow, fail-closed API firewall and quality-upgrade g
 - **Root-folder allowlist**: Add and update requests are validated against explicit canonical root folders.
 - **Fail-closed writes & journaling**: Mutations are journaled in SQLite so uncertain outcomes are never blindly replayed.
 - **Secret redaction**: API keys and tokens are never logged; audit logs store only `sha256[:16]` fingerprints.
+- **Session & CSRF hardening**: Admin sessions are signed with a dedicated random 256-bit secret persisted mode `0600` in `$RELAYARR_STATE_DIR/.session-secret` (or `RELAYARR_ADMIN_SECRET_FILE`) rather than derived from the admin key. Logout revocations are persisted hashed (`0600`) across restarts until token expiry, and cookie-authenticated admin mutations enforce same-origin `Sec-Fetch-Site` / `Origin` / `Referer` checks.
 - **Hardened container defaults**: Non-root (`uid 10001`), read-only root filesystem, `cap_drop: [ALL]`, `no-new-privileges:true`.
 
 ## OIDC Access Control Trust Model

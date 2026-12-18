@@ -268,4 +268,93 @@ mod seerr_enrollment_tests {
                 .is_none()
         );
     }
+
+    #[tokio::test]
+    async fn dedicated_session_secret_and_min_admin_key_length() {
+        use sha2::{Digest, Sha256};
+        use std::os::unix::fs::PermissionsExt;
+        use tempfile::TempDir;
+
+        let dir = TempDir::new().unwrap();
+
+        // Short env admin key (< 16 chars) is rejected at load.
+        let mut bad_env = HashMap::new();
+        bad_env.insert(
+            "RELAYARR_STATE_DIR".into(),
+            dir.path().to_string_lossy().to_string(),
+        );
+        bad_env.insert("RELAYARR_ADMIN_KEY".into(), "too-short".into());
+        assert!(GatewayState::new(bad_env).is_err());
+
+        // Valid admin key gets a dedicated 0600 .session-secret distinct from SHA256(admin_key).
+        let admin_key = "k".repeat(32);
+        let mut env = HashMap::new();
+        env.insert(
+            "RELAYARR_STATE_DIR".into(),
+            dir.path().to_string_lossy().to_string(),
+        );
+        env.insert("RELAYARR_ADMIN_KEY".into(), admin_key.clone());
+        let state = GatewayState::new(env).expect("gateway init");
+        let active = state.current();
+        let cfg = active.runtime.admin.as_ref().unwrap().read().await;
+        assert_ne!(
+            cfg.session_secret_base,
+            Sha256::digest(admin_key.as_bytes()).to_vec()
+        );
+        let secret_path = dir.path().join(".session-secret");
+        let meta = fs::metadata(&secret_path).expect(".session-secret should exist");
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    }
+
+    #[tokio::test]
+    async fn logout_revocation_persists_across_gateway_restart() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tempfile::TempDir;
+        use tower::ServiceExt;
+
+        let dir = TempDir::new().unwrap();
+        let mut env = HashMap::new();
+        env.insert(
+            "RELAYARR_STATE_DIR".into(),
+            dir.path().to_string_lossy().to_string(),
+        );
+        env.insert("RELAYARR_ADMIN_KEY".into(), "k".repeat(32));
+
+        let state1 = Arc::new(GatewayState::new(env.clone()).expect("gateway init"));
+        let token = {
+            let active = state1.current();
+            let cfg = active.runtime.admin.as_ref().unwrap().read().await;
+            make_session_token(&cfg.session_secret, "admin", SESSION_TTL)
+        };
+        let app1 = build_admin_router(Arc::clone(&state1));
+        let resp = app1
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/admin/api/auth/logout")
+                    .header(http::header::HOST, "relayarr.local:8790")
+                    .header(http::header::ORIGIN, "http://relayarr.local:8790")
+                    .header("sec-fetch-site", "same-origin")
+                    .header(http::header::COOKIE, format!("{COOKIE_NAME}={token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        drop(state1);
+
+        // Fresh GatewayState reading the same state_dir must still reject the logged-out token.
+        let state2 = Arc::new(GatewayState::new(env).expect("gateway restart"));
+        let active2 = state2.current();
+        let cfg2 = active2.runtime.admin.as_ref().unwrap().read().await;
+        assert!(cfg2.is_session_revoked(&token));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            http::header::COOKIE,
+            format!("{COOKIE_NAME}={token}").parse().unwrap(),
+        );
+        assert!(resolve_principal(&headers, &cfg2).await.is_none());
+    }
 }

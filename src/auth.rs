@@ -2,7 +2,9 @@
 //! OIDC Bearer JWT (JWKS), API keys, and Traefik forward-auth.
 
 use std::collections::{HashMap, HashSet};
+use std::fs;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use base64::Engine;
@@ -18,7 +20,7 @@ use tokio::sync::RwLock as AsyncRwLock;
 
 use crate::api_keys::ApiKeyStore;
 use crate::metadata::build_http_client;
-use crate::util::{ct_eq, ct_eq_str, now_secs, sha256_hex};
+use crate::util::{atomic_write_0600, ct_eq, ct_eq_str, now_secs, sha256_hex};
 
 pub const COOKIE_NAME: &str = "relayarr_admin_session";
 pub const SESSION_TTL: i64 = 12 * 3600;
@@ -99,15 +101,83 @@ fn revoked_sessions() -> &'static Mutex<HashMap<String, f64>> {
     REVOKED.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn token_revocation_expiry(token: &str, now: f64) -> f64 {
+    let cap = now + SESSION_TTL as f64;
+    if let Some((body, _)) = token.split_once('.') {
+        if let Ok(body_bytes) = URL_SAFE_NO_PAD.decode(body) {
+            if let Ok(payload) = serde_json::from_slice::<Value>(&body_bytes) {
+                if let Some(exp) = payload.get("exp").and_then(|v| v.as_f64()) {
+                    if exp.is_finite() && exp >= now {
+                        return exp.min(cap);
+                    }
+                }
+            }
+        }
+    }
+    cap
+}
+
+pub struct RevokedSessionStore {
+    path: PathBuf,
+    entries: Mutex<HashMap<String, f64>>,
+}
+
+impl RevokedSessionStore {
+    pub fn open(path: PathBuf) -> Self {
+        let now = now_secs();
+        let mut entries: HashMap<String, f64> = fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<HashMap<String, f64>>(&raw).ok())
+            .unwrap_or_default();
+        entries.retain(|_, exp| exp.is_finite() && *exp >= now);
+        Self {
+            path,
+            entries: Mutex::new(entries),
+        }
+    }
+
+    pub fn revoke(&self, token: &str) {
+        if token.is_empty() {
+            return;
+        }
+        let now = now_secs();
+        let hash = sha256_hex(token);
+        let exp = token_revocation_expiry(token, now);
+        let mut map = self.entries.lock().unwrap();
+        map.retain(|_, e| e.is_finite() && *e >= now);
+        map.insert(hash, exp);
+        if let Ok(text) = serde_json::to_string(&*map) {
+            let _ = atomic_write_0600(&self.path, &text, false);
+        }
+    }
+
+    pub fn is_revoked(&self, token: &str) -> bool {
+        if token.is_empty() {
+            return false;
+        }
+        let now = now_secs();
+        let hash = sha256_hex(token);
+        let mut map = self.entries.lock().unwrap();
+        if let Some(&exp) = map.get(&hash) {
+            if exp >= now {
+                return true;
+            }
+            map.remove(&hash);
+        }
+        false
+    }
+}
+
 pub fn revoke_session_token(token: &str) {
     if token.is_empty() {
         return;
     }
     let now = now_secs();
     let hash = sha256_hex(token);
+    let exp = token_revocation_expiry(token, now);
     let mut map = revoked_sessions().lock().unwrap();
-    map.retain(|_, exp| *exp >= now);
-    map.insert(hash, now + SESSION_TTL as f64);
+    map.retain(|_, e| *e >= now);
+    map.insert(hash, exp);
 }
 
 pub fn is_session_token_revoked(token: &str) -> bool {
@@ -296,6 +366,7 @@ pub struct AdminConfig {
     pub oidc_allowed_groups: Vec<String>,
     pub forwardauth_secret: String,
     pub api_key_store: Option<Arc<ApiKeyStore>>,
+    pub revoked_sessions: Option<Arc<RevokedSessionStore>>,
     jwks_cache: AsyncRwLock<JwksCache>,
 }
 
@@ -332,8 +403,30 @@ impl AdminConfig {
             oidc_allowed_groups,
             forwardauth_secret,
             api_key_store,
+            revoked_sessions: None,
             jwks_cache: AsyncRwLock::new(JwksCache::default()),
         }
+    }
+
+    pub fn with_revoked_sessions(mut self, store: Arc<RevokedSessionStore>) -> Self {
+        self.revoked_sessions = Some(store);
+        self
+    }
+
+    pub fn revoke_session(&self, token: &str) {
+        revoke_session_token(token);
+        if let Some(ref store) = self.revoked_sessions {
+            store.revoke(token);
+        }
+    }
+
+    pub fn is_session_revoked(&self, token: &str) -> bool {
+        if is_session_token_revoked(token) {
+            return true;
+        }
+        self.revoked_sessions
+            .as_ref()
+            .is_some_and(|store| store.is_revoked(token))
     }
 
     pub fn password_enabled(&self) -> bool {
@@ -597,8 +690,10 @@ pub fn get_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
 /// Order: session cookie -> OIDC Bearer JWT -> x-relayarr-admin-key / Bearer (admin_key or ApiKeyStore) -> forward-auth.
 pub async fn resolve_principal(headers: &HeaderMap, cfg: &AdminConfig) -> Option<String> {
     if let Some(token) = get_cookie(headers, COOKIE_NAME) {
-        if let Some(principal) = verify_session_token(&cfg.session_secret, &token) {
-            return Some(principal);
+        if !cfg.is_session_revoked(&token) {
+            if let Some(principal) = verify_session_token(&cfg.session_secret, &token) {
+                return Some(principal);
+            }
         }
     }
     let mut bearer_token = String::new();
@@ -704,6 +799,24 @@ mod tests {
         assert_eq!(verify_session_token(secret, &tok).as_deref(), Some("admin"));
         revoke_session_token(&tok);
         assert!(verify_session_token(secret, &tok).is_none());
+    }
+
+    #[test]
+    fn revoked_session_store_persists_across_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".revoked-sessions.json");
+        let secret: [u8; 32] = rand::RngExt::random(&mut rand::rng());
+        let tok = make_session_token(&secret, "admin", 3600);
+
+        let store1 = RevokedSessionStore::open(path.clone());
+        assert!(!store1.is_revoked(&tok));
+        store1.revoke(&tok);
+        assert!(store1.is_revoked(&tok));
+        drop(store1);
+
+        // Simulate process restart by reopening from disk.
+        let store2 = RevokedSessionStore::open(path);
+        assert!(store2.is_revoked(&tok));
     }
 
     #[test]

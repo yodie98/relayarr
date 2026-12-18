@@ -213,7 +213,7 @@ Follow https://raw.githubusercontent.com/yodie98/relayarr/main/docs/ai-setup-pro
 | `RELAY_BIND` / `RELAY_PORT` | No | Data-plane bind host and port (application default `127.0.0.1` / `8791`; Compose sets `0.0.0.0` / `8791` for container access). |
 | `RELAY_ADMIN_BIND` / `RELAY_ADMIN_PORT` | No | Admin listener for `/`, `/admin`, and `/admin/api`. [`compose.yaml`](compose.yaml) sets `RELAY_ADMIN_PORT=8790`. Unset, empty, or equal to `RELAY_PORT` keeps a single listener. `RELAY_ADMIN_BIND` defaults to `RELAY_BIND`. |
 | `RELAYARR_ADMIN_KEY` / `RELAYARR_ADMIN_KEY_FILE` | Optional | Full admin credential. A key file must be absolute, not a symlink, mode `0600`, owned by the process user, and a single link. |
-| `RELAYARR_ADMIN_SECRET_FILE` | Optional | Session-secret file with the same constraints. When unset, the session secret is derived from the admin key or password hash. |
+| `RELAYARR_ADMIN_SECRET_FILE` | Optional | Session-secret file with the same constraints. When unset, a random 256-bit session secret is generated and persisted mode `0600` in `$RELAYARR_STATE_DIR/.session-secret`. |
 | `RELAYARR_FORWARDAUTH_SECRET_FILE` | Optional | Shared secret for reverse-proxy forward auth (`X-Relayarr-Forwardauth` plus `Remote-User` or `X-Forwarded-User`). |
 | `RELAYARR_SETTINGS_FILE` | Default `$RELAYARR_STATE_DIR/settings.json` | Absolute, non-symlink path for settings. Must not alias rules, policy, journals, or secret files. |
 | `RELAYARR_RULES_FILE` | Default `$RELAYARR_STATE_DIR/rules.json` | Absolute, non-symlink path for upgrade rules, with the same isolation rule. |
