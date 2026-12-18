@@ -9,6 +9,10 @@ license = "MIT"
 name = "relayarr"
 path = "src/main.rs"
 
+[features]
+default = []
+dev-mode = []
+
 [dependencies]
 arc-swap = "1"
 axum = { version = "0.8", features = ["macros"] }

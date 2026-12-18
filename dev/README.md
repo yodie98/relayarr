@@ -2,7 +2,7 @@
 
 Rapid UI + backend iteration loop with zero image rebuilds and zero production writes:
 
-- **`relayarr dev`** (`cargo run -- dev`) — starts four local mock upstreams
+- **`relayarr dev`** (`cargo run --features dev-mode -- dev`) — starts four local mock upstreams
   (Radarr, Sonarr, Tautulli, Seerr on `127.0.0.1:18781–18784`, canonical
   `/api/v3`, `/api/v2`, `/api/v1` paths) plus the live Relayarr gateway on
   `127.0.0.1:8789`, backed by an isolated state/secrets directory
@@ -15,7 +15,7 @@ Rapid UI + backend iteration loop with zero image rebuilds and zero production w
 
 ```sh
 # Terminal 1: isolated dev backend + mock upstreams
-cargo run -- dev
+cargo run --features dev-mode -- dev
 
 # Terminal 2: Vite dev server (HMR on UI edits)
 ./dev/local-vite.sh

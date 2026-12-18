@@ -5,6 +5,7 @@ mod admin;
 mod api_keys;
 mod audit;
 mod auth;
+#[cfg(feature = "dev-mode")]
 mod dev_mode;
 mod journal;
 mod mcp;
@@ -195,6 +196,7 @@ async fn main() -> ExitCode {
     }
 
     if args.first().map(String::as_str) == Some("dev") {
+        #[cfg(feature = "dev-mode")]
         return match dev_mode::run_dev(&args[1..]).await {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
@@ -202,6 +204,13 @@ async fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         };
+        #[cfg(not(feature = "dev-mode"))]
+        {
+            eprintln!(
+                "dev mode is not enabled in this build (rebuild with `cargo run --features dev-mode -- dev`)"
+            );
+            return ExitCode::from(2);
+        }
     }
 
     let check_only = match args.as_slice() {
