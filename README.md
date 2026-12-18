@@ -169,7 +169,7 @@ docker compose up -d
 ```
 
 1. Open **`http://127.0.0.1:8790/admin/ui/`** on the Docker host (or your reverse-proxy HTTPS URL).
-2. On the **first-run setup screen**, create your admin password — Relayarr automatically generates and saves a 48-character caller key for Seerr behind the scenes.
+2. Copy the one-time setup token printed in startup logs (`docker logs relayarr` → `Relayarr setup token: …`) and enter it on the **first-run setup screen** alongside your new admin password — Relayarr automatically generates and saves a 48-character caller key for Seerr behind the scenes.
 3. Go to **Settings → Services** and configure **Radarr**, **Sonarr**, and *(optionally)* **Tautulli**. On a shared Docker network use `http://radarr:7878/api/v3`, `http://sonarr:8989/api/v3`, and `http://tautulli:8181/api/v2`. A private IP or HTTPS URL works too. Choose your allowed root folders and save. Movie scores and ids come from Radarr. Series ids and the one series rating come from Sonarr. All changes hot-reload live without restarting.
 4. Go to **Settings → Services → Seerr**, enter your Seerr URL & API key, and click **Auto-configure** (or copy the generated proxy URLs and caller key into Seerr manually). Give Seerr the data port (`:8791`), not `:8790`.
 5. Lock down Seerr with a **default-deny local LAN firewall policy** (block all RFC1918 traffic from Seerr, allowing only Relayarr `:8791`/`:443`, your media server port if local, and DNS). Deny `:8790`.
@@ -209,6 +209,7 @@ Follow https://raw.githubusercontent.com/yodie98/relayarr/main/docs/ai-setup-pro
 | :--- | :--- | :--- |
 | `RELAYARR_STATE_DIR` | Default `/var/lib/relayarr` | Persistent data directory (`uid 10001`). Auto-detects fresh boot and launches the browser first-run setup screen when no auth is configured. |
 | `RELAYARR_ADMIN_PASSWORD` / `RELAYARR_ADMIN_PASSWORD_HASH` | Optional | Pre-seed the admin password (otherwise created in the browser on first boot). |
+| `RELAYARR_SETUP_TOKEN` | Optional | Pre-seed the one-time first-run setup token for unattended installs (otherwise a random token is generated and logged once while setup is open). |
 | `RELAYARR_SEERR_KEY` / `RELAYARR_SEERR_KEY_FILE` | Optional | Pre-seed the 32+ char shared Seerr caller key (otherwise auto-generated on first boot). |
 | `RELAY_BIND` / `RELAY_PORT` | No | Data-plane bind host and port (application default `127.0.0.1` / `8791`; Compose sets `0.0.0.0` / `8791` for container access). |
 | `RELAY_ADMIN_BIND` / `RELAY_ADMIN_PORT` | No | Admin listener for `/`, `/admin`, and `/admin/api`. [`compose.yaml`](compose.yaml) sets `RELAY_ADMIN_PORT=8790`. Unset, empty, or equal to `RELAY_PORT` keeps a single listener. `RELAY_ADMIN_BIND` defaults to `RELAY_BIND`. |

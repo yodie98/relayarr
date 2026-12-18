@@ -15,6 +15,7 @@ import { cn } from "@/lib/utils";
 // Field components); auth actions are Relayarr's own (password page + the
 // configured OIDC provider, chosen in Settings -> Admin -> OIDC).
 export function Login({ session, onLoggedIn }: { session: SessionInfo; onLoggedIn: () => void }) {
+  const [setupToken, setSetupToken] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -28,6 +29,10 @@ export function Login({ session, onLoggedIn }: { session: SessionInfo; onLoggedI
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (isFirstRun) {
+      if (!setupToken.trim()) {
+        setError("Setup token is required (check container logs)");
+        return;
+      }
       if (password.length < 8) {
         setError("Password must be at least 8 characters");
         return;
@@ -41,7 +46,7 @@ export function Login({ session, onLoggedIn }: { session: SessionInfo; onLoggedI
     setError(null);
     try {
       if (isFirstRun) {
-        await api.setup(password);
+        await api.setup(password, setupToken.trim());
       } else {
         await api.login(password);
       }
@@ -76,6 +81,23 @@ export function Login({ session, onLoggedIn }: { session: SessionInfo; onLoggedI
                   {isFirstRun ? (
                     <>
                       <Field>
+                        <FieldLabel htmlFor="setup-token">Setup token</FieldLabel>
+                        <Input
+                          id="setup-token"
+                          type="text"
+                          autoComplete="off"
+                          spellCheck={false}
+                          className="font-mono text-xs"
+                          value={setupToken}
+                          onChange={(e) => setSetupToken(e.target.value)}
+                          placeholder="Paste token from startup logs"
+                          required
+                        />
+                        <FieldDescription>
+                          Printed once at startup in <code className="font-mono">docker logs relayarr</code>.
+                        </FieldDescription>
+                      </Field>
+                      <Field>
                         <FieldLabel htmlFor="password">Admin password</FieldLabel>
                         <Input
                           id="password"
@@ -101,7 +123,7 @@ export function Login({ session, onLoggedIn }: { session: SessionInfo; onLoggedI
                         />
                       </Field>
                       <Field>
-                        <Button type="submit" className="w-full" disabled={busy || password.length < 8 || password !== confirm}>
+                        <Button type="submit" className="w-full" disabled={busy || !setupToken.trim() || password.length < 8 || password !== confirm}>
                           {busy ? "Creating…" : "Complete setup"}
                         </Button>
                       </Field>
