@@ -55,7 +55,7 @@ fn parse_port(raw: &str, label: &str) -> Result<u16, String> {
         .ok_or_else(|| format!("Invalid {label}"))
 }
 
-struct ListenPlan {
+pub(crate) struct ListenPlan {
     data: SocketAddr,
     /// Set only when the admin listener is a different socket from the data plane.
     admin: Option<SocketAddr>,
@@ -182,6 +182,8 @@ async fn main() -> ExitCode {
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
+        .with_ansi(false)
+        .without_time()
         .with_target(false)
         .init();
 
@@ -278,17 +280,14 @@ async fn main() -> ExitCode {
 
     let startup_setup_token = state.current().runtime.startup_setup_token.clone();
 
+    for line in format_startup_summary(&state.current().runtime, &listen) {
+        tracing::info!("{line}");
+    }
+    if let Some(ref token) = startup_setup_token {
+        tracing::info!("First-run setup is open. Relayarr setup token: {token}");
+    }
+
     if let Some(admin_listener) = admin_listener {
-        tracing::info!(
-            "Relayarr {} ({}) data plane on {}, admin plane on {}",
-            version::VERSION,
-            version::get_revision(),
-            listen.data,
-            listen.admin.unwrap_or(listen.data)
-        );
-        if let Some(ref token) = startup_setup_token {
-            tracing::info!("First-run setup is open. Relayarr setup token: {token}");
-        }
         let (tx, rx) = tokio::sync::watch::channel(false);
         tokio::spawn(async move {
             shutdown_signal().await;
@@ -312,15 +311,6 @@ async fn main() -> ExitCode {
         }
     } else {
         let router = admin::build_router(state);
-        tracing::info!(
-            "Relayarr {} ({}) listening on {}",
-            version::VERSION,
-            version::get_revision(),
-            listen.data
-        );
-        if let Some(ref token) = startup_setup_token {
-            tracing::info!("First-run setup is open. Relayarr setup token: {token}");
-        }
         if let Err(e) = axum::serve(
             data_listener,
             router.into_make_service_with_connect_info::<SocketAddr>(),
@@ -334,4 +324,85 @@ async fn main() -> ExitCode {
     }
 
     ExitCode::SUCCESS
+}
+
+pub(crate) fn sanitize_backend_url(raw: &str) -> String {
+    match url::Url::parse(raw.trim()) {
+        Ok(u) => {
+            let host = u.host_str().unwrap_or("");
+            let port = u.port().map(|p| format!(":{p}")).unwrap_or_default();
+            let path = u.path();
+            format!("{}://{host}{port}{path}", u.scheme())
+        }
+        Err(_) => "<invalid url>".to_string(),
+    }
+}
+
+pub(crate) fn format_startup_summary(
+    rt: &runtime::GatewayRuntime,
+    listen: &ListenPlan,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(admin_addr) = listen.admin {
+        lines.push(format!(
+            "Relayarr {} ({}) data plane on {}, admin plane on {admin_addr}",
+            version::VERSION,
+            version::get_revision(),
+            listen.data
+        ));
+    } else {
+        lines.push(format!(
+            "Relayarr {} ({}) listening on {}",
+            version::VERSION,
+            version::get_revision(),
+            listen.data
+        ));
+    }
+    lines.push(format!("state_dir: {}", rt.state_dir.display()));
+
+    let fmt_svc = |name: &str, url: Option<&str>| match url.map(str::trim).filter(|s| !s.is_empty())
+    {
+        Some(u) => format!("{name}: configured ({})", sanitize_backend_url(u)),
+        None => format!("{name}: not configured"),
+    };
+    lines.push(fmt_svc(
+        "radarr",
+        rt.radarr.as_ref().map(|c| c.upstream_url.as_str()),
+    ));
+    lines.push(fmt_svc(
+        "sonarr",
+        rt.sonarr.as_ref().map(|c| c.upstream_url.as_str()),
+    ));
+    lines.push(fmt_svc(
+        "tautulli",
+        rt.tautulli.as_ref().map(|c| c.upstream_url.as_str()),
+    ));
+    let snap = rt.settings_store.snapshot();
+    let seerr_url = snap["seerr"]["url"].as_str().unwrap_or("");
+    lines.push(fmt_svc("seerr", Some(seerr_url)));
+
+    let enabled_rules = rt
+        .rules_store
+        .all()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|r| r.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true))
+        .count();
+    lines.push(format!("rules: {enabled_rules} enabled"));
+
+    let mcp_on = snap["mcp"]["enabled"].as_bool().unwrap_or(false);
+    lines.push(format!("mcp: {}", if mcp_on { "on" } else { "off" }));
+
+    let trust_proxy = matches!(
+        rt.env
+            .get("RELAYARR_TRUST_PROXY")
+            .map(|s| s.trim().to_ascii_lowercase())
+            .as_deref(),
+        Some("1" | "true" | "yes" | "on")
+    );
+    lines.push(format!(
+        "RELAYARR_TRUST_PROXY: {}",
+        if trust_proxy { "on" } else { "off" }
+    ));
+    lines
 }

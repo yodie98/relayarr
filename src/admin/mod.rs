@@ -504,6 +504,92 @@ async fn handle_root(State(state): State<Arc<GatewayState>>) -> Response {
     }
 }
 
+pub(crate) fn sanitize_logged_path(uri: &Uri, mount_prefix: Option<&str>) -> String {
+    let raw_path = uri.path();
+    let path = match mount_prefix {
+        Some(prefix) => match raw_path.strip_prefix(prefix) {
+            Some("") => "/",
+            Some(rest) if rest.starts_with('/') => rest,
+            _ => raw_path,
+        },
+        None => raw_path,
+    };
+    let Some(query) = uri.query() else {
+        return path.to_string();
+    };
+    let mut ser = url::form_urlencoded::Serializer::new(String::new());
+    let mut any = false;
+    for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
+        let kl = k.to_ascii_lowercase();
+        if matches!(
+            kl.as_str(),
+            "apikey"
+                | "api_key"
+                | "key"
+                | "token"
+                | "access_token"
+                | "password"
+                | "secret"
+                | "code"
+                | "state"
+        ) {
+            continue;
+        }
+        ser.append_pair(&k, &v);
+        any = true;
+    }
+    if any {
+        format!("{path}?{}", ser.finish())
+    } else {
+        path.to_string()
+    }
+}
+
+fn short_status_reason(status: StatusCode, unconfigured: bool) -> &'static str {
+    match status {
+        StatusCode::BAD_REQUEST => "bad request",
+        StatusCode::UNAUTHORIZED => "unauthorized",
+        StatusCode::FORBIDDEN => "forbidden",
+        StatusCode::NOT_FOUND => "not found",
+        StatusCode::METHOD_NOT_ALLOWED => "method not allowed",
+        StatusCode::CONFLICT => "conflict",
+        StatusCode::PAYLOAD_TOO_LARGE => "payload too large",
+        StatusCode::TOO_MANY_REQUESTS => "rate limited",
+        StatusCode::BAD_GATEWAY => "upstream unreachable",
+        StatusCode::SERVICE_UNAVAILABLE => {
+            if unconfigured {
+                "not configured"
+            } else {
+                "upstream unreachable"
+            }
+        }
+        StatusCode::GATEWAY_TIMEOUT => "upstream timeout",
+        _ => status.canonical_reason().unwrap_or("error"),
+    }
+}
+
+fn log_proxy_call(
+    service: &str,
+    method: &Method,
+    uri: &Uri,
+    status: StatusCode,
+    elapsed_ms: u128,
+    unconfigured: bool,
+) {
+    let mount = format!("/{service}");
+    let path = sanitize_logged_path(uri, Some(&mount));
+    let code = status.as_u16();
+    if status.is_server_error() {
+        let reason = short_status_reason(status, unconfigured);
+        tracing::error!("{service} {method} {path} {code} {elapsed_ms}ms {reason}");
+    } else if status.is_client_error() {
+        let reason = short_status_reason(status, unconfigured);
+        tracing::warn!("{service} {method} {path} {code} {elapsed_ms}ms {reason}");
+    } else {
+        tracing::info!("{service} {method} {path} {code} {elapsed_ms}ms");
+    }
+}
+
 async fn handle_radarr(
     State(state): State<Arc<GatewayState>>,
     method: Method,
@@ -511,11 +597,29 @@ async fn handle_radarr(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    let started = std::time::Instant::now();
     let active = state.current();
-    match &active.radarr {
-        Some(adapter) => adapter.handle(method, uri, headers, body).await,
-        None => json_err(StatusCode::SERVICE_UNAVAILABLE, "Radarr is not configured"),
-    }
+    let (resp, unconfigured) = match &active.radarr {
+        Some(adapter) => (
+            adapter
+                .handle(method.clone(), uri.clone(), headers, body)
+                .await,
+            false,
+        ),
+        None => (
+            json_err(StatusCode::SERVICE_UNAVAILABLE, "Radarr is not configured"),
+            true,
+        ),
+    };
+    log_proxy_call(
+        "radarr",
+        &method,
+        &uri,
+        resp.status(),
+        started.elapsed().as_millis(),
+        unconfigured,
+    );
+    resp
 }
 
 async fn handle_sonarr(
@@ -525,11 +629,29 @@ async fn handle_sonarr(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    let started = std::time::Instant::now();
     let active = state.current();
-    match &active.sonarr {
-        Some(adapter) => adapter.handle(method, uri, headers, body).await,
-        None => json_err(StatusCode::SERVICE_UNAVAILABLE, "Sonarr is not configured"),
-    }
+    let (resp, unconfigured) = match &active.sonarr {
+        Some(adapter) => (
+            adapter
+                .handle(method.clone(), uri.clone(), headers, body)
+                .await,
+            false,
+        ),
+        None => (
+            json_err(StatusCode::SERVICE_UNAVAILABLE, "Sonarr is not configured"),
+            true,
+        ),
+    };
+    log_proxy_call(
+        "sonarr",
+        &method,
+        &uri,
+        resp.status(),
+        started.elapsed().as_millis(),
+        unconfigured,
+    );
+    resp
 }
 
 async fn handle_tautulli(
@@ -539,14 +661,32 @@ async fn handle_tautulli(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    let started = std::time::Instant::now();
     let active = state.current();
-    match &active.tautulli {
-        Some(adapter) => adapter.handle(method, uri, headers, body).await,
-        None => json_err(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Tautulli is not configured",
+    let (resp, unconfigured) = match &active.tautulli {
+        Some(adapter) => (
+            adapter
+                .handle(method.clone(), uri.clone(), headers, body)
+                .await,
+            false,
         ),
-    }
+        None => (
+            json_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Tautulli is not configured",
+            ),
+            true,
+        ),
+    };
+    log_proxy_call(
+        "tautulli",
+        &method,
+        &uri,
+        resp.status(),
+        started.elapsed().as_millis(),
+        unconfigured,
+    );
+    resp
 }
 
 // ---------------- Router construction ----------------
@@ -578,11 +718,36 @@ async fn admin_security_headers_middleware(req: Request, next: Next) -> Response
     resp
 }
 
+async fn admin_access_log_middleware(req: Request, next: Next) -> Response {
+    let is_admin = is_admin_surface_path(req.uri().path());
+    if !is_admin {
+        return next.run(req).await;
+    }
+    let method = req.method().clone();
+    let path = sanitize_logged_path(req.uri(), None);
+    let started = std::time::Instant::now();
+    let resp = next.run(req).await;
+    let status = resp.status();
+    let code = status.as_u16();
+    let elapsed_ms = started.elapsed().as_millis();
+    if status.is_server_error() {
+        let reason = short_status_reason(status, false);
+        tracing::error!("admin {method} {path} {code} {elapsed_ms}ms {reason}");
+    } else if status.is_client_error() {
+        let reason = short_status_reason(status, false);
+        tracing::warn!("admin {method} {path} {code} {elapsed_ms}ms {reason}");
+    } else if method != Method::GET && method != Method::HEAD && method != Method::OPTIONS {
+        tracing::info!("admin {method} {path} {code} {elapsed_ms}ms");
+    }
+    resp
+}
+
 fn finish_router(router: Router<Arc<GatewayState>>, state: Arc<GatewayState>) -> Router {
     router
         .fallback(ep_not_found)
         .layer(middleware::from_fn(csrf_origin_middleware))
         .layer(middleware::from_fn(admin_security_headers_middleware))
+        .layer(middleware::from_fn(admin_access_log_middleware))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),
             audit_middleware,
