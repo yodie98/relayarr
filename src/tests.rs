@@ -3373,3 +3373,217 @@ async fn test_mcp_connection_key_requires_mcp_enabled_while_script_keys_still_wo
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn test_demo_policy_warning_in_setup_check() {
+    let demo = load_policy(repo_policy_path()).expect("shipped policy.json should load");
+    assert!(
+        demo.is_demo,
+        "shipped config/policy.json must be marked demo"
+    );
+
+    // 1. Setup check warns when loaded policy is the shipped demo snapshot.
+    let dir = TempDir::new().unwrap();
+    let (mut env, admin_key) = admin_only_env(&dir, None);
+    env.insert(
+        "RADARR_POLICY_FILE".into(),
+        repo_policy_path().to_string_lossy().to_string(),
+    );
+    let state = Arc::new(GatewayState::new(env).expect("demo policy gateway"));
+    let app = build_admin_router(state);
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/admin/api/setup-check")
+                .header("X-Relayarr-Admin-Key", &admin_key)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = read_json(resp).await;
+    let demo_check = body["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == json!("policy snapshot"))
+        .expect("setup-check must warn on shipped demo policy");
+    assert_eq!(demo_check["ok"], json!(true));
+    assert_eq!(demo_check["warning"], json!(true));
+
+    // 2. Custom non-demo policy emits no demo warning.
+    let custom_policy = dir.path().join("custom-policy.json");
+    fs::write(
+        &custom_policy,
+        json!({
+            "version": "prod-2026-01",
+            "source_snapshot_approval": { "approved_by": "ops" },
+            "approved_4k_tmdb_ids": [27205]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert!(
+        !load_policy(&custom_policy).unwrap().is_demo,
+        "custom policy should not be marked demo"
+    );
+    let (mut env2, admin_key2) = admin_only_env(&dir, None);
+    env2.insert(
+        "RADARR_POLICY_FILE".into(),
+        custom_policy.to_string_lossy().to_string(),
+    );
+    let state2 = Arc::new(GatewayState::new(env2).expect("custom policy gateway"));
+    let app2 = build_admin_router(state2);
+    let resp2 = app2
+        .oneshot(
+            Request::builder()
+                .uri("/admin/api/setup-check")
+                .header("X-Relayarr-Admin-Key", &admin_key2)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp2.status(), StatusCode::OK);
+    let body2 = read_json(resp2).await;
+    assert!(
+        body2["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["name"] != json!("policy snapshot")),
+        "custom policy should not trigger demo policy warning"
+    );
+}
+
+#[test]
+fn test_readme_env_vars_match_source() {
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    fn is_env_var_name(s: &str) -> bool {
+        if s == "RUST_LOG" {
+            return true;
+        }
+        const PREFIXES: &[&str] = &[
+            "RELAYARR_",
+            "RELAY_",
+            "RADARR_",
+            "SONARR_",
+            "TAUTULLI_",
+            "MCP_",
+            "DEV_",
+        ];
+        PREFIXES.iter().any(|p| s.starts_with(p))
+            && s.len() > 4
+            && s.bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+    }
+
+    fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                collect_rs_files(&path, out);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                if path.file_name().and_then(|n| n.to_str()) == Some("tests.rs") {
+                    continue;
+                }
+                out.push(path);
+            }
+        }
+    }
+
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut rs_files = Vec::new();
+    collect_rs_files(&manifest_dir.join("src"), &mut rs_files);
+
+    // Extract double-quoted env-var literals from non-test Rust source files.
+    // Skip build-time `option_env!("RELAYARR_REVISION")` and inline `#[cfg(test)] mod tests { ... }`.
+    let mut src_vars = BTreeSet::new();
+    for file in rs_files {
+        let raw = fs::read_to_string(&file).unwrap();
+        let body = raw
+            .split("#[cfg(test)]\nmod tests {")
+            .next()
+            .unwrap_or(&raw);
+        if body.contains("try_from_default_env") {
+            src_vars.insert("RUST_LOG".to_string());
+        }
+        let bytes = body.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'"' {
+                let start = i + 1;
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'"' {
+                    if bytes[i] == b'\\' {
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+                if i < bytes.len() {
+                    let lit = &body[start..i];
+                    if is_env_var_name(lit) && lit != "RELAYARR_REVISION" {
+                        src_vars.insert(lit.to_string());
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+
+    // Extract backticked env-var identifiers from the README Environment variables reference table.
+    let readme = fs::read_to_string(manifest_dir.join("README.md")).unwrap();
+    let start_marker = "<summary><strong>Environment variables reference</strong></summary>";
+    let section_start = readme
+        .find(start_marker)
+        .expect("README.md must contain Environment variables reference");
+    let section_tail = &readme[section_start..];
+    let section_end = section_tail
+        .find("</details>")
+        .expect("Environment variables reference must end with </details>");
+    let table = &section_tail[..section_end];
+
+    let mut readme_vars = BTreeSet::new();
+    for line in table.lines() {
+        if !line.trim_start().starts_with('|') {
+            continue;
+        }
+        let Some(first_col) = line.split('|').nth(1) else {
+            continue;
+        };
+        let mut rest = first_col;
+        while let Some(open) = rest.find('`') {
+            let after = &rest[open + 1..];
+            let Some(close) = after.find('`') else {
+                break;
+            };
+            let token = &after[..close];
+            if is_env_var_name(token) {
+                readme_vars.insert(token.to_string());
+            }
+            rest = &after[close + 1..];
+        }
+    }
+
+    // RELAYARR_IMAGE is explicitly documented as Compose-only (not read by the binary).
+    let compose_only: BTreeSet<String> = ["RELAYARR_IMAGE".to_string()].into_iter().collect();
+
+    let undocumented: Vec<&String> = src_vars.difference(&readme_vars).collect();
+    let stale_in_readme: Vec<&String> = readme_vars
+        .difference(&src_vars)
+        .filter(|v| !compose_only.contains(*v))
+        .collect();
+
+    assert!(
+        undocumented.is_empty(),
+        "Environment variables read in src/ but missing from README.md reference: {undocumented:?}"
+    );
+    assert!(
+        stale_in_readme.is_empty(),
+        "Environment variables in README.md reference not read in src/: {stale_in_readme:?}"
+    );
+}

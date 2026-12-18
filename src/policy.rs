@@ -26,6 +26,7 @@ pub struct Decision {
 pub struct PolicySnapshot {
     pub version: String,
     pub approved_4k_tmdb_ids: HashSet<i64>,
+    pub is_demo: bool,
 }
 
 type CacheKey = (String, i64, i64, u64);
@@ -203,10 +204,17 @@ pub fn load_policy(path: impl AsRef<Path>) -> Result<Arc<PolicySnapshot>, String
         }
     }
 
+    let approved_by_example = policy
+        .get("source_snapshot_approval")
+        .and_then(|v| v.get("approved_by"))
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("example"));
+    let is_demo = version.eq_ignore_ascii_case("example-v1") || approved_by_example;
     let _ = Utc::now();
     let snap = Arc::new(PolicySnapshot {
         version,
         approved_4k_tmdb_ids: approved_set,
+        is_demo,
     });
     if let Some(ck) = cache_key {
         let mut guard = policy_cache().lock().unwrap();
