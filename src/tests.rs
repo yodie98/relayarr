@@ -2500,8 +2500,16 @@ fn test_preseeded_password_skips_setup_token() {
 async fn test_env_secrets_precedence_and_rotation() {
     let local_url =
         |scheme: &str, port: u16, path: &str| format!("{scheme}://127.0.0.1:{port}{path}");
+    let random_pass = || {
+        let mut buf = [0u8; 16];
+        rand::Rng::fill_bytes(&mut rand::rng(), &mut buf);
+        buf.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    };
     let dir = TempDir::new().unwrap();
-    let saved_pass_hash = hash_password("saved-admin-pass-123");
+    let saved_pass = random_pass();
+    let env_pass = random_pass();
+    let new_pass = random_pass();
+    let saved_pass_hash = hash_password(&saved_pass);
     let saved_seerr_key = "S".repeat(36);
     let saved_r_backend = "a".repeat(36);
     let saved_r_caller = "b".repeat(36);
@@ -2585,10 +2593,7 @@ async fn test_env_secrets_precedence_and_rotation() {
     );
     {
         let admin = rt_saved.admin.as_ref().unwrap().read().await;
-        assert!(verify_password(
-            "saved-admin-pass-123",
-            &admin.password_hash
-        ));
+        assert!(verify_password(&saved_pass, &admin.password_hash));
         assert_eq!(admin.oidc_issuer, saved_issuer);
         assert_eq!(admin.oidc_client_id, "saved-client");
     }
@@ -2609,10 +2614,7 @@ async fn test_env_secrets_precedence_and_rotation() {
 
     let mut env = base_env.clone();
     env.insert("RELAYARR_ADMIN_KEY_FILE".into(), admin_key_path.clone());
-    env.insert(
-        "RELAYARR_ADMIN_PASSWORD".into(),
-        "env-admin-pass-456".into(),
-    );
+    env.insert("RELAYARR_ADMIN_PASSWORD".into(), env_pass.clone());
     env.insert("RELAYARR_OIDC_ISSUER".into(), env_issuer.clone());
     env.insert("RELAYARR_OIDC_CLIENT_ID".into(), "env-client".into());
     env.insert(
@@ -2685,7 +2687,7 @@ async fn test_env_secrets_precedence_and_rotation() {
                 .method(Method::POST)
                 .uri("/admin/api/auth/login")
                 .header("content-type", "application/json")
-                .body(Body::from(r#"{"password":"saved-admin-pass-123"}"#))
+                .body(Body::from(json!({"password": saved_pass}).to_string()))
                 .unwrap(),
         )
         .await
@@ -2699,7 +2701,7 @@ async fn test_env_secrets_precedence_and_rotation() {
                 .method(Method::POST)
                 .uri("/admin/api/auth/login")
                 .header("content-type", "application/json")
-                .body(Body::from(r#"{"password":"env-admin-pass-456"}"#))
+                .body(Body::from(json!({"password": env_pass}).to_string()))
                 .unwrap(),
         )
         .await
@@ -2774,7 +2776,7 @@ async fn test_env_secrets_precedence_and_rotation() {
                 .header("X-Relayarr-Admin-Key", &env_admin_key)
                 .header("content-type", "application/json")
                 .body(Body::from(
-                    r#"{"current_password":"env-admin-pass-456","new_password":"new-password-789"}"#,
+                    json!({"current_password": env_pass, "new_password": new_pass}).to_string(),
                 ))
                 .unwrap(),
         )
