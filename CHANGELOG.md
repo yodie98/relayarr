@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.2.13
+
+- **Startup & proxy access logging.** Switched `tracing` output to plain text without ANSI escapes or duplicate timestamps while keeping `RUST_LOG` (default `info`). Logs a multi-line startup summary (version, bind addresses, state dir, sanitized backend URLs, rule count, MCP status, `RELAYARR_TRUST_PROXY`), single-line proxy access logs for Radarr, Sonarr, and Tautulli with `apikey` stripped and 4xx/5xx reasons, and admin mutations/errors while keeping successful admin GET polls quiet.
+- **Admin → MCP tab.** Moved MCP enablement, the `/mcp` endpoint URL, and connection creation onto a dedicated **Settings → Admin → MCP** tab. Creating an MCP connection while MCP is off is blocked in both the UI and server (`409 Conflict`), while script API keys remain available on **Settings → Admin → API**. Removed the old profile-menu `McpDialog` and updated the command palette to open the MCP tab.
+- **First-run setup token.** Fresh installs now require a one-time setup token (`RELAYARR_SETUP_TOKEN` or auto-generated and logged once at startup, stored only as a SHA-256 hash mode `0600` until setup completes) before `POST /admin/api/auth/setup` creates the initial admin password.
+- **Session hardening.** Logout revocations now persist across restarts in `$RELAYARR_STATE_DIR/revoked-sessions.json`, and session cookies sign with a dedicated 256-bit secret (`RELAYARR_ADMIN_SECRET_FILE` or auto-generated `$RELAYARR_STATE_DIR/.session-secret`) rather than reusing the admin API key.
+- **OIDC access control & verified email.** OIDC email allowlists now require `email_verified: true`, and IdP-managed access (no Relayarr allowlist) must be explicitly opted into in Settings and is surfaced as a warning in System Checks.
+- **Env/file secret precedence.** Environment variables and `*_FILE` secret mounts now consistently override `settings.json` for admin, service, Seerr, SMTP, and OIDC credentials; env-managed fields are shown read-only in Settings, listed in System Checks, and shadow copies are stripped on save so rotating a `*_FILE` secret immediately revokes the prior value.
+- **Docs, config drift & demo policy warning.** Reconciled the `README.md` environment variables reference with `src/` (backed by an automated drift test), separated built-in gateway `/mcp` from standalone `relayarr mcp` in `docs/mcp.md`, parameterized `RELAY_BIND` in `compose.yaml`, and added a System Checks warning when the shipped demo `policy.json` (`example-v1`) is active.
+- **Build & release hardening.** Feature-gated `relayarr dev` behind `dev-mode` so production binaries exclude mock-server code, locked Docker builds with `--locked`, lowered default Compose `mem_limit` to `128m`, split `src/admin.rs` into submodules, and added automated GitHub Release creation to `release.yml`.
+
 ## v0.2.12
 
 - **Per-service caller keys.** Rolling a key on a Seerr service row generates a new random key for that service only and writes it onto the matching Seerr server. A shared key is no longer labeled as Tautulli.
