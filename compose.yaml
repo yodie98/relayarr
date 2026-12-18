@@ -19,7 +19,7 @@
 # with Relayarr, or at any other private URL.
 #
 # Image: `latest` tracks the current release. Pin a tag or digest with
-# RELAYARR_IMAGE=ghcr.io/yodie98/relayarr:0.2.11
+# RELAYARR_IMAGE=ghcr.io/yodie98/relayarr:0.2.12
 
 services:
   relayarr:
@@ -32,7 +32,7 @@ services:
     pids_limit: 64
     restart: unless-stopped
     tmpfs: ["/tmp:rw,noexec,nosuid,size=16m"]
-    mem_limit: 256m
+    mem_limit: 128m
     ports:
       - "${RELAY_PORT:-8791}:${RELAY_PORT:-8791}"
       - "${RELAY_ADMIN_PORT:-8790}:${RELAY_ADMIN_PORT:-8790}"
