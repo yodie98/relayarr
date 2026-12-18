@@ -367,6 +367,7 @@ pub struct AdminConfig {
     pub forwardauth_secret: String,
     pub api_key_store: Option<Arc<ApiKeyStore>>,
     pub revoked_sessions: Option<Arc<RevokedSessionStore>>,
+    pub setup_token_hash: Option<String>,
     jwks_cache: AsyncRwLock<JwksCache>,
 }
 
@@ -404,6 +405,7 @@ impl AdminConfig {
             forwardauth_secret,
             api_key_store,
             revoked_sessions: None,
+            setup_token_hash: None,
             jwks_cache: AsyncRwLock::new(JwksCache::default()),
         }
     }
@@ -427,6 +429,11 @@ impl AdminConfig {
         self.revoked_sessions
             .as_ref()
             .is_some_and(|store| store.is_revoked(token))
+    }
+
+    pub fn with_setup_token_hash(mut self, hash: Option<String>) -> Self {
+        self.setup_token_hash = hash;
+        self
     }
 
     pub fn password_enabled(&self) -> bool {

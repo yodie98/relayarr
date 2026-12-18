@@ -276,6 +276,8 @@ async fn main() -> ExitCode {
         None
     };
 
+    let startup_setup_token = state.current().runtime.startup_setup_token.clone();
+
     if let Some(admin_listener) = admin_listener {
         tracing::info!(
             "Relayarr {} ({}) data plane on {}, admin plane on {}",
@@ -284,6 +286,9 @@ async fn main() -> ExitCode {
             listen.data,
             listen.admin.unwrap_or(listen.data)
         );
+        if let Some(ref token) = startup_setup_token {
+            tracing::info!("First-run setup is open. Relayarr setup token: {token}");
+        }
         let (tx, rx) = tokio::sync::watch::channel(false);
         tokio::spawn(async move {
             shutdown_signal().await;
@@ -313,6 +318,9 @@ async fn main() -> ExitCode {
             version::get_revision(),
             listen.data
         );
+        if let Some(ref token) = startup_setup_token {
+            tracing::info!("First-run setup is open. Relayarr setup token: {token}");
+        }
         if let Err(e) = axum::serve(
             data_listener,
             router.into_make_service_with_connect_info::<SocketAddr>(),

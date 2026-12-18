@@ -56,6 +56,16 @@ pub(super) async fn ep_auth_setup(
     let Ok(val) = serde_json::from_slice::<Value>(&body) else {
         return json_err(StatusCode::BAD_REQUEST, "invalid json");
     };
+    if let Some(ref expected_hash) = cfg.setup_token_hash {
+        let presented = val
+            .get("setup_token")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        if presented.is_empty() || !ct_eq_str(&sha256_hex(presented), expected_hash) {
+            return json_err(StatusCode::FORBIDDEN, "invalid or missing setup token");
+        }
+    }
     let Some(pw) = val.get("password").and_then(|v| v.as_str()) else {
         return json_err(StatusCode::BAD_REQUEST, "password must be 8–256 characters");
     };
@@ -71,6 +81,8 @@ pub(super) async fn ep_auth_setup(
     }
     cfg.password_hash = pw_hash;
     cfg.setup_required = false;
+    cfg.setup_token_hash = None;
+    let _ = fs::remove_file(rt.state_dir.join(".setup-token.sha256"));
     let token = make_session_token(&cfg.session_secret, "admin", SESSION_TTL);
     drop(cfg);
     if let Some(ref audit) = rt.audit {

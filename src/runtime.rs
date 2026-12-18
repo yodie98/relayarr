@@ -25,8 +25,8 @@ use crate::settings_store::SettingsStore;
 use crate::sonarr::{SonarrAdapter, SonarrConfig};
 use crate::tautulli::{TautulliAdapter, TautulliConfig};
 use crate::util::{
-    fingerprint, is_valid_canonical_posix_root, load_secret_file, parse_json_strict,
-    validate_service_url,
+    atomic_write_0600, fingerprint, is_valid_canonical_posix_root, load_secret_file,
+    parse_json_strict, sha256_hex, validate_service_url,
 };
 
 type TmdbDetailMap = HashMap<(String, i64), (Option<String>, Option<String>)>;
@@ -59,6 +59,9 @@ pub struct GatewayRuntime {
     pub ui_dir: Option<PathBuf>,
     /// True when `RELAY_ADMIN_PORT` is set and differs from `RELAY_PORT`.
     pub listeners_split: bool,
+    /// One-time plaintext setup token generated at startup while first-run setup is open.
+    /// Only its SHA-256 hash is persisted to disk (`state_dir/.setup-token.sha256`).
+    pub startup_setup_token: Option<String>,
 }
 
 pub struct ActiveGateway {
@@ -709,6 +712,12 @@ pub fn load_gateway_runtime(
     let mut admin = None;
     let mut audit = None;
     let mut notifier = None;
+    let mut startup_setup_token: Option<String> = None;
+
+    let setup_token_hash_path = state_dir.join(".setup-token.sha256");
+    if !first_run_setup {
+        let _ = fs::remove_file(&setup_token_hash_path);
+    }
 
     if admin_enabled {
         let sess_base: Vec<u8> = if let Some(sf) = env_nonempty(env, "RELAYARR_ADMIN_SECRET_FILE") {
@@ -809,6 +818,25 @@ pub fn load_gateway_runtime(
             state_dir.join(".revoked-sessions.json"),
         ));
 
+        let setup_token_hash = if first_run_setup {
+            let token = env
+                .get("RELAYARR_SETUP_TOKEN")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| {
+                    let mut bytes = [0u8; 16];
+                    rand::rng().fill_bytes(&mut bytes);
+                    hex::encode(bytes)
+                });
+            let hash = sha256_hex(&token);
+            atomic_write_0600(&setup_token_hash_path, &format!("{hash}\n"), false)
+                .map_err(|e| format!("failed to persist setup token hash: {e}"))?;
+            startup_setup_token = Some(token);
+            Some(hash)
+        } else {
+            None
+        };
+
         let adm_cfg = AdminConfig::new(
             eff_admin_key,
             eff_pw_hash,
@@ -825,7 +853,8 @@ pub fn load_gateway_runtime(
             forwardauth_secret,
             Some(api_key_store),
         )
-        .with_revoked_sessions(revoked_sessions);
+        .with_revoked_sessions(revoked_sessions)
+        .with_setup_token_hash(setup_token_hash);
         admin = Some(Arc::new(tokio::sync::RwLock::new(adm_cfg)));
         audit = Some(match existing_audit {
             Some(a) => a,
@@ -929,6 +958,7 @@ pub fn load_gateway_runtime(
         caller_fps,
         ui_dir: find_ui_dir(env),
         listeners_split: listeners_are_split(env),
+        startup_setup_token,
     })
 }
 

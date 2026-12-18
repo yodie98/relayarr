@@ -1340,19 +1340,65 @@ async fn test_first_run_setup_login_rate_limit_and_password_change() {
     assert_eq!(body["setup_required"], json!(true));
     assert_eq!(body["authenticated"], json!(false));
 
-    // Complete first-run setup
+    // Only the SHA-256 hash of the setup token is persisted on disk (mode 0600), never plaintext.
+    let setup_token = state
+        .current()
+        .runtime
+        .startup_setup_token
+        .clone()
+        .expect("startup setup token should be minted while setup is open");
+    let hash_path = dir.path().join(".setup-token.sha256");
+    let persisted = fs::read_to_string(&hash_path).expect(".setup-token.sha256 should exist");
+    assert_eq!(
+        fs::metadata(&hash_path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(!persisted.contains(&setup_token));
+    assert_eq!(persisted.trim(), crate::util::sha256_hex(&setup_token));
+
+    // Setup without a token or with a wrong token is rejected and creates no admin/session.
+    for payload in [
+        json!({ "password": "initial-password-123" }),
+        json!({ "password": "initial-password-123", "setup_token": "wrong-token" }),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/admin/api/auth/setup")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        assert!(resp.headers().get(http::header::SET_COOKIE).is_none());
+    }
+
+    // Complete first-run setup with the valid token
     let resp = app
         .clone()
         .oneshot(
             Request::builder()
                 .method(Method::POST)
                 .uri("/admin/api/auth/setup")
-                .body(Body::from(r#"{"password":"initial-password-123"}"#))
+                .body(Body::from(
+                    json!({
+                        "password": "initial-password-123",
+                        "setup_token": setup_token
+                    })
+                    .to_string(),
+                ))
                 .unwrap(),
         )
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
+    assert!(
+        !hash_path.exists(),
+        "setup token hash must be removed after setup"
+    );
     let cookie = resp
         .headers()
         .get(http::header::SET_COOKIE)
@@ -1364,14 +1410,20 @@ async fn test_first_run_setup_login_rate_limit_and_password_change() {
         .unwrap()
         .to_string();
 
-    // Second setup attempt must be 403
+    // Second setup attempt (even with the old token) must be 403
     let resp = app
         .clone()
         .oneshot(
             Request::builder()
                 .method(Method::POST)
                 .uri("/admin/api/auth/setup")
-                .body(Body::from(r#"{"password":"another-password-123"}"#))
+                .body(Body::from(
+                    json!({
+                        "password": "another-password-123",
+                        "setup_token": setup_token
+                    })
+                    .to_string(),
+                ))
                 .unwrap(),
         )
         .await
@@ -2421,4 +2473,25 @@ async fn test_seerr_servers_override_requires_key_and_valid_url() {
         let body = read_json(resp).await;
         assert_eq!(body["error"], json!("invalid json"));
     }
+}
+
+#[test]
+fn test_preseeded_password_skips_setup_token() {
+    let dir = TempDir::new().unwrap();
+    let mut env = HashMap::new();
+    env.insert(
+        "RELAYARR_STATE_DIR".into(),
+        dir.path().to_string_lossy().to_string(),
+    );
+    env.insert(
+        "RADARR_POLICY_FILE".into(),
+        repo_policy_path().to_string_lossy().to_string(),
+    );
+    env.insert(
+        "RELAYARR_ADMIN_PASSWORD".into(),
+        "preseeded-password-123".into(),
+    );
+    let rt = load_gateway_runtime(&env, None, None).expect("preseeded init");
+    assert!(rt.startup_setup_token.is_none());
+    assert!(!dir.path().join(".setup-token.sha256").exists());
 }
