@@ -34,7 +34,6 @@ import { StatusPage } from "@/pages/Dashboard";
 const RulesPage = lazy(() => import("@/pages/Rules").then((m) => ({ default: m.RulesPage })));
 const ActivityPage = lazy(() => import("@/pages/Activity").then((m) => ({ default: m.ActivityPage })));
 const SettingsPage = lazy(() => import("@/pages/Settings").then((m) => ({ default: m.SettingsPage })));
-const McpDialog = lazy(() => import("@/components/McpDialog").then((m) => ({ default: m.McpDialog })));
 const CommandPalette = lazy(() => import("@/components/CommandPalette").then((m) => ({ default: m.CommandPalette })));
 
 const ICON = "/admin/ui/relayarr-icon.png";
@@ -76,7 +75,7 @@ function parseRoute(pathname: string, search = ""): RouteState {
   if (seg[0] === "settings") {
     const section = seg[1] && SETTINGS_SECTIONS.includes(seg[1]) ? seg[1] : "status";
     if (section === "admin") {
-      return { tab: "settings", section, adminTab: seg[2] && ["network", "api", "oidc"].includes(seg[2]) ? seg[2] : "network" };
+      return { tab: "settings", section, adminTab: seg[2] && ["network", "api", "mcp", "oidc"].includes(seg[2]) ? seg[2] : "network" };
     }
     return {
       tab: "settings",
@@ -219,7 +218,6 @@ export default function App() {
     return () => window.removeEventListener("popstate", onPop);
   }, []);
   const [bootError, setBootError] = useState<string | null>(null);
-  const [mcpOpen, setMcpOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
 
   async function refresh() {
@@ -318,7 +316,6 @@ export default function App() {
             user={{ name: "Administrator", email: subtitleFor(session), avatar: ICON }}
             onNavigate={(t) => navigate({ tab: t as TabId })}
             onLogout={logout}
-            onOpenMcp={() => setMcpOpen(true)}
           />
         </SidebarFooter>
         <SidebarRail />
@@ -411,11 +408,6 @@ export default function App() {
         </main>
       </SidebarInset>
       <SidebarResizeHandle />
-      {mcpOpen && (
-        <Suspense fallback={null}>
-          <McpDialog open={mcpOpen} onOpenChange={setMcpOpen} />
-        </Suspense>
-      )}
       {cmdOpen && (
         <Suspense fallback={null}>
           <CommandPalette
@@ -423,7 +415,6 @@ export default function App() {
             onOpenChange={setCmdOpen}
             nav={{
               onTab: (t, extra) => navigate({ tab: t, ...(extra || {}) }),
-              onOpenMcp: () => setMcpOpen(true),
               onPreviewTitle: (svc, id) => navigate({ tab: "rules", rulesService: svc, previewId: id }),
             }}
           />

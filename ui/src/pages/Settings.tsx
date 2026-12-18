@@ -16,6 +16,7 @@ import { SetupCheckPanel } from "./SetupCheck";
 import { SeerrSection } from "./SeerrSettings";
 import { NotificationsSection } from "./NotificationsSettings";
 import { ApiSettingsSection } from "./ApiSettings";
+import { McpSettingsSection } from "./McpSettings";
 import { AuthSettingsSection } from "./AuthSettings";
 import { api } from "@/api";
 import { cn } from "@/lib/utils";
@@ -480,6 +481,7 @@ function AppUrlCard({ view, onSaved }: { view: any; onSaved: () => void }) {
 const ADMIN_TABS = [
   { id: "network", label: "Network", icon: Globe },
   { id: "api", label: "API", icon: KeyRound },
+  { id: "mcp", label: "MCP", icon: PlugZap },
   { id: "oidc", label: "Auth & OIDC", icon: ShieldCheck },
 ];
 
@@ -614,7 +616,8 @@ export function SettingsPage({ initialSection, initialService, initialAdminTab, 
                 ))}
               </div>
               {adminTab === "network" && <AppUrlCard view={view} onSaved={load} />}
-              {adminTab === "api" && <ApiSettingsSection view={view} onSaved={load} />}
+              {adminTab === "api" && <ApiSettingsSection view={view} />}
+              {adminTab === "mcp" && <McpSettingsSection view={view} onSaved={load} />}
               {adminTab === "oidc" && <AuthSettingsSection view={view} onSaved={load} />}
             </>
           )}

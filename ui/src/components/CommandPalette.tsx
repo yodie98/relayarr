@@ -29,7 +29,6 @@ import { api, type SearchHit } from "@/api";
 
 export interface PaletteNav {
   onTab: (tab: "status" | "activity" | "rules" | "settings", extra?: any) => void;
-  onOpenMcp: () => void;
   onPreviewTitle: (service: "radarr" | "sonarr", id: number) => void;
 }
 
@@ -163,8 +162,8 @@ export function CommandPalette({ open, onOpenChange, nav }: {
               <CommandItem onSelect={() => run(() => nav.onTab("settings", { section: "admin", adminTab: "api" }))}>
                 <ShieldCheck className="size-4" /> Settings · Admin & API keys
               </CommandItem>
-              <CommandItem onSelect={() => run(nav.onOpenMcp)}>
-                <PlugZap className="size-4" /> MCP server setup
+              <CommandItem onSelect={() => run(() => nav.onTab("settings", { section: "admin", adminTab: "mcp" }))}>
+                <PlugZap className="size-4" /> Settings · Admin · MCP
               </CommandItem>
             </CommandGroup>
 
