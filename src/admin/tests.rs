@@ -357,4 +357,83 @@ mod seerr_enrollment_tests {
         );
         assert!(resolve_principal(&headers, &cfg2).await.is_none());
     }
+
+    #[tokio::test]
+    async fn setup_check_surfaces_oidc_idp_managed_mode_and_clears_with_allowlist() {
+        use axum::body::{Body, to_bytes};
+        use axum::http::Request;
+        use tempfile::TempDir;
+        use tower::ServiceExt;
+
+        let dir = TempDir::new().unwrap();
+        let admin_key = "k".repeat(32);
+        let mut env = HashMap::new();
+        env.insert(
+            "RELAYARR_STATE_DIR".into(),
+            dir.path().to_string_lossy().to_string(),
+        );
+        env.insert("RELAYARR_ADMIN_KEY".into(), admin_key.clone());
+        env.insert(
+            "RELAYARR_OIDC_ISSUER".into(),
+            "https://idp.example.com".into(),
+        );
+        env.insert("RELAYARR_OIDC_CLIENT_ID".into(), "relayarr".into());
+        env.insert("RELAYARR_OIDC_AUDIENCE".into(), "relayarr".into());
+
+        let state = Arc::new(GatewayState::new(env.clone()).expect("gateway init"));
+        let app = build_admin_router(Arc::clone(&state));
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/admin/api/setup-check")
+                    .header("X-Relayarr-Admin-Key", &admin_key)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let checks = body["checks"].as_array().unwrap();
+        let oidc_check = checks
+            .iter()
+            .find(|c| c["name"] == "oidc access control")
+            .expect("oidc access control check should exist");
+        assert_eq!(oidc_check["warning"], true);
+        assert!(
+            oidc_check["detail"]
+                .as_str()
+                .unwrap()
+                .contains("IdP client only")
+        );
+
+        // Once an allowlist is set, the warning clears.
+        env.insert(
+            "RELAYARR_OIDC_ALLOWED_USERS".into(),
+            "admin@example.com".into(),
+        );
+        let state2 = Arc::new(GatewayState::new(env).expect("gateway init with allowlist"));
+        let app2 = build_admin_router(Arc::clone(&state2));
+        let resp2 = app2
+            .oneshot(
+                Request::builder()
+                    .uri("/admin/api/setup-check")
+                    .header("X-Relayarr-Admin-Key", &admin_key)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let bytes2 = to_bytes(resp2.into_body(), 1024 * 1024).await.unwrap();
+        let body2: Value = serde_json::from_slice(&bytes2).unwrap();
+        let oidc_check2 = body2["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "oidc access control")
+            .expect("oidc access control check should exist");
+        assert!(oidc_check2.get("warning").is_none());
+        assert_eq!(oidc_check2["detail"], "Relayarr allowlist active");
+    }
 }

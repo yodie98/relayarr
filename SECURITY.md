@@ -16,8 +16,9 @@ Relayarr is designed as a narrow, fail-closed API firewall and quality-upgrade g
 
 Relayarr supports PKCE Single Sign-On against standard OIDC providers (`RS256`, `PS256`, `ES256`, `ES384`, `EdDSA`). **Read this before enabling OIDC:**
 
-- If **both** `Allowed users` (`RELAYARR_OIDC_ALLOWED_USERS`) and `Allowed groups` (`RELAYARR_OIDC_ALLOWED_GROUPS`) are left empty, **any account authorized by your OIDC issuer for that client/audience receives full Relayarr admin access**.
-- When `RELAYARR_OIDC_CLIENT_ID` is configured, tokens must also carry a matching `azp` or `client_id` claim; tokens with neither claim fail closed.
+- If **both** `Allowed users` (`RELAYARR_OIDC_ALLOWED_USERS`) and `Allowed groups` (`RELAYARR_OIDC_ALLOWED_GROUPS`) are left empty, **any account authorized by your OIDC issuer for that client/audience receives full Relayarr admin access**. Relayarr surfaces this explicitly as "IdP-managed only" in **Settings → Admin → Auth & OIDC** and in the setup/status check.
+- When `RELAYARR_OIDC_CLIENT_ID` is configured, tokens must carry a matching `azp` or `client_id` claim, or a single-valued `aud` claim equal to `client_id` (standard OIDC ID tokens that omit `azp`); tokens matching none of these fail closed.
+- Email-based allowlist matching requires `email_verified: true`; missing or `false` values are not trusted for email matching.
 - That is only safe on a private/dedicated IdP where the IdP itself restricts which users can access the Relayarr client (for example, Pocket ID or Authentik with per-client user/group bindings).
 - **Never** point a shared or public identity provider (Google, Microsoft, Auth0, Okta, etc.) at an exposed Admin UI without setting `Allowed users` or `Allowed groups` in **Settings → Admin → Auth & OIDC** (or via env vars).
 
