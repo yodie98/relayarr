@@ -805,8 +805,9 @@ mod tests {
     fn revoked_session_store_persists_across_reopen() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(".revoked-sessions.json");
-        let secret = b"test-secret-bytes-for-persistent-revoke";
-        let tok = make_session_token(secret, "admin", 3600);
+        let mut secret = [0u8; 32];
+        rand::rng().fill_bytes(&mut secret);
+        let tok = make_session_token(&secret, "admin", 3600);
 
         let store1 = RevokedSessionStore::open(path.clone());
         assert!(!store1.is_revoked(&tok));
