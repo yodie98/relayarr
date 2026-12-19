@@ -192,7 +192,11 @@ pub(super) async fn audit_middleware(
         matched,
     });
     let client = peer.map(|a| a.ip().to_string()).filter(|s| !s.is_empty());
-    let forwarded = forwarded_client(&headers);
+    let forwarded = if trust_proxy_headers() {
+        forwarded_client(&headers)
+    } else {
+        None
+    };
     let meta = AuditMeta {
         context: audit_context_json(ctx, client, forwarded, host, ua, cmd.clone()),
         ..AuditMeta::default()

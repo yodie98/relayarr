@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, Path as AxumPath, Query, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path as AxumPath, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -36,8 +36,9 @@ use crate::rules::{evaluate, radarr_context, sonarr_context, validate_rule, vali
 use crate::runtime::{ActiveGateway, GatewayRuntime, GatewayState};
 use crate::seerr_admin::{SeerrAdminClient, match_seerr_request};
 use crate::util::{
-    as_pos_i64, as_strict_i64, build_service_http_client, ct_eq_str, fingerprint, now_secs,
-    parse_json_strict, sha256_hex, validate_app_url, validate_service_url,
+    as_pos_i64, as_strict_i64, build_service_http_client, ct_eq_str, extract_single_caller_key,
+    fingerprint, now_secs, parse_json_strict, sha256_hex, validate_app_url, validate_service_url,
+    verify_caller_key,
 };
 use crate::version::{VERSION, get_revision};
 
@@ -742,6 +743,90 @@ async fn admin_access_log_middleware(req: Request, next: Next) -> Response {
     resp
 }
 
+const DATA_PLANE_MAX_BODY_BYTES: usize = 256 * 1024;
+
+async fn data_plane_guard_middleware(
+    State(state): State<Arc<GatewayState>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let Ok(_permit) = state.data_plane_permits.clone().try_acquire_owned() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(http::header::RETRY_AFTER, "1")],
+            Json(json!({ "error": "Too many concurrent requests" })),
+        )
+            .into_response();
+    };
+
+    let peer = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|c| c.0);
+    let service = mount_service(req.uri().path());
+
+    if state.data_auth_limiter.is_limited(peer, req.headers()) {
+        if let Some(svc) = service {
+            log_proxy_call(svc, req.method(), req.uri(), StatusCode::TOO_MANY_REQUESTS, 0, false);
+        }
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(http::header::RETRY_AFTER, "60")],
+            Json(json!({ "error": "Too many authentication failures" })),
+        )
+            .into_response();
+    }
+
+    // Authenticate before Axum buffers any request body.
+    if let Some(svc) = service {
+        let active = state.current();
+        let keys = match svc {
+            "radarr" => active
+                .radarr
+                .as_ref()
+                .map(|a| (a.cfg.caller_key.as_str(), a.cfg.shared_caller_key.as_str())),
+            "sonarr" => active
+                .sonarr
+                .as_ref()
+                .map(|a| (a.cfg.caller_key.as_str(), a.cfg.shared_caller_key.as_str())),
+            "tautulli" => active
+                .tautulli
+                .as_ref()
+                .map(|a| (a.cfg.caller_key.as_str(), a.cfg.shared_caller_key.as_str())),
+            _ => None,
+        };
+        if let Some((primary, shared)) = keys {
+            let pairs: Vec<(String, String)> =
+                url::form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes())
+                    .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                    .collect();
+            let authed = extract_single_caller_key(req.headers(), &pairs)
+                .is_ok_and(|k| verify_caller_key(&k, primary, shared));
+            if !authed {
+                state.data_auth_limiter.record_failure(peer, req.headers());
+                log_proxy_call(svc, req.method(), req.uri(), StatusCode::UNAUTHORIZED, 0, false);
+                return json_err(StatusCode::UNAUTHORIZED, "Unauthorized");
+            }
+        }
+
+        // Reject non-empty Content-Length on GET/HEAD/DELETE before buffering.
+        if matches!(*req.method(), Method::GET | Method::HEAD | Method::DELETE) {
+            let has_body = req
+                .headers()
+                .get(http::header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .is_some_and(|n| n > 0);
+            if has_body {
+                log_proxy_call(svc, req.method(), req.uri(), StatusCode::BAD_REQUEST, 0, false);
+                return json_err(StatusCode::BAD_REQUEST, "Request rejected");
+            }
+        }
+    }
+
+    next.run(req).await
+}
+
 fn finish_router(router: Router<Arc<GatewayState>>, state: Arc<GatewayState>) -> Router {
     router
         .fallback(ep_not_found)
@@ -755,14 +840,29 @@ fn finish_router(router: Router<Arc<GatewayState>>, state: Arc<GatewayState>) ->
         .with_state(state)
 }
 
-fn data_routes(router: Router<Arc<GatewayState>>) -> Router<Arc<GatewayState>> {
+fn finish_data_router(router: Router<Arc<GatewayState>>, state: Arc<GatewayState>) -> Router {
     router
+        .fallback(ep_not_found)
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&state),
+            audit_middleware,
+        ))
+        .with_state(state)
+}
+
+fn data_routes(state: Arc<GatewayState>) -> Router<Arc<GatewayState>> {
+    Router::new()
         .route("/radarr", any(handle_radarr))
         .route("/radarr/{*path}", any(handle_radarr))
         .route("/sonarr", any(handle_sonarr))
         .route("/sonarr/{*path}", any(handle_sonarr))
         .route("/tautulli", any(handle_tautulli))
         .route("/tautulli/{*path}", any(handle_tautulli))
+        .layer(DefaultBodyLimit::max(DATA_PLANE_MAX_BODY_BYTES))
+        .layer(middleware::from_fn_with_state(
+            state,
+            data_plane_guard_middleware,
+        ))
 }
 
 fn presented_mcp_token(headers: &HeaderMap) -> String {
@@ -959,12 +1059,13 @@ fn admin_routes(router: Router<Arc<GatewayState>>) -> Router<Arc<GatewayState>> 
 
 /// Every route on one socket. Used when `RELAY_ADMIN_PORT` is unset or equal to `RELAY_PORT`.
 pub fn build_router(state: Arc<GatewayState>) -> Router {
-    finish_router(admin_routes(data_routes(Router::new())), state)
+    let combined = admin_routes(Router::new()).merge(data_routes(Arc::clone(&state)));
+    finish_router(combined, state)
 }
 
 /// Seerr mounts only. `/`, `/admin`, and `/admin/api` fall through to 404.
 pub fn build_data_router(state: Arc<GatewayState>) -> Router {
-    finish_router(data_routes(Router::new()), state)
+    finish_data_router(data_routes(Arc::clone(&state)), state)
 }
 
 /// Admin UI and admin API. Seerr mounts fall through to 404.
