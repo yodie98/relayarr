@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.2.14
+
+- **Data-plane security & DoS hardening.** Enforced caller-key auth before body buffering, added per-client auth failure rate limiting (`429` + `Retry-After`), a bounded concurrency semaphore (`503` + `Retry-After`), a strict 256 KiB data-plane body cap (`413`), and zero-body rejection on `GET`/`DELETE`. Hardened caller-key extraction to fail closed on malformed or duplicate credentials, gated `X-Forwarded-For` audit logging behind `RELAYARR_TRUST_PROXY`, and blocked link-local/unspecified targets in outbound webhook, ntfy, and service HTTP clients.
+- **Proxy correctness fixes.** Switched upstream response reads across Radarr, Sonarr, and Tautulli to fail closed on truncated or oversized streams, preserved caller-supplied `minimumAvailability` on Radarr `PUT /movie`, aligned Sonarr direct `EpisodeSearch` runtime rejection with policy classification, and bounded `Notifier` throttle state to prevent unbounded map growth.
+- **Memory & latency optimizations (`128m` footprint).** Forwarded Sonarr `GET` responses as raw upstream JSON bytes without 32 MiB DOM parse/re-serialization; enabled SQLite `WAL` (`synchronous = NORMAL`, `temp_store = MEMORY`, `cache_size = -2000`) with persistent connections and a bounded background `AuditLog` writer (`flush()` barrier before reads); reused Radarr's pinned HTTP client and `movie/lookup` row during `POST /movie` classification; consolidated `PUT /movie` and `MoviesSearch` readbacks under lock; fast-pathed `RefreshMonitoredDownloads` outside the mutation lock; cached action policies in `ArcSwap`; deferred audit middleware header/query formatting to `401`/`403` responses; and trimmed unused `tokio`/`reqwest` crate features.
+
 ## v0.2.13
 
 - **Startup & proxy access logging.** Switched `tracing` output to plain text without ANSI escapes or duplicate timestamps while keeping `RUST_LOG` (default `info`). Logs a multi-line startup summary (version, bind addresses, state dir, sanitized backend URLs, rule count, MCP status, `RELAYARR_TRUST_PROXY`), single-line proxy access logs for Radarr, Sonarr, and Tautulli with `apikey` stripped and 4xx/5xx reasons, and admin mutations/errors while keeping successful admin GET polls quiet.
