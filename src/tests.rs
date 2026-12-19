@@ -3587,3 +3587,295 @@ fn test_readme_env_vars_match_source() {
         "Environment variables in README.md reference not read in src/: {stale_in_readme:?}"
     );
 }
+
+#[test]
+fn test_extract_single_caller_key_rejects_malformed_and_ambiguous() {
+    use axum::http::{HeaderMap, HeaderValue};
+
+    use crate::util::{extract_single_caller_key, verify_caller_key};
+
+    let key = "K".repeat(36);
+    let shared = "S".repeat(36);
+
+    // Single valid header (trimmed)
+    let mut headers = HeaderMap::new();
+    headers.insert("x-api-key", format!("  {key}  ").parse().unwrap());
+    assert_eq!(extract_single_caller_key(&headers, &[]).unwrap(), key);
+
+    // Single valid query param
+    let pairs = vec![("apikey".to_string(), key.clone())];
+    assert_eq!(
+        extract_single_caller_key(&HeaderMap::new(), &pairs).unwrap(),
+        key
+    );
+
+    // Missing credential
+    assert!(extract_single_caller_key(&HeaderMap::new(), &[]).is_err());
+
+    // Empty / whitespace-only header
+    let mut empty_h = HeaderMap::new();
+    empty_h.insert("x-api-key", HeaderValue::from_static("   "));
+    assert!(extract_single_caller_key(&empty_h, &[]).is_err());
+
+    // Non-UTF-8 header value fails closed
+    let mut bad_utf8 = HeaderMap::new();
+    bad_utf8.insert("x-api-key", HeaderValue::from_bytes(&[0xff, 0xfe]).unwrap());
+    assert!(extract_single_caller_key(&bad_utf8, &[]).is_err());
+    // Even if a valid query param is also present, malformed header fails closed
+    assert!(extract_single_caller_key(&bad_utf8, &pairs).is_err());
+
+    // Duplicate header + query param (even with identical value) is rejected
+    assert!(extract_single_caller_key(&headers, &pairs).is_err());
+
+    // Multiple X-Api-Key headers are rejected
+    let mut dup_h = HeaderMap::new();
+    dup_h.append("x-api-key", key.parse().unwrap());
+    dup_h.append("x-api-key", key.parse().unwrap());
+    assert!(extract_single_caller_key(&dup_h, &[]).is_err());
+
+    // verify_caller_key matches primary or shared, rejects empty/other
+    assert!(verify_caller_key(&key, &key, &shared));
+    assert!(verify_caller_key(&shared, &key, &shared));
+    assert!(!verify_caller_key("wrong", &key, &shared));
+    assert!(!verify_caller_key("", "", ""));
+}
+
+#[tokio::test]
+async fn test_outbound_http_client_blocks_link_local_and_unspecified() {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    use crate::util::build_outbound_http_client;
+
+    let scheme = "http";
+    let targets = [
+        format!("{scheme}://{}/hook", Ipv4Addr::new(169, 254, 1, 1)),
+        format!("{scheme}://{}/webhook", Ipv4Addr::UNSPECIFIED),
+        format!("{scheme}://[{}]/webhook", Ipv6Addr::UNSPECIFIED),
+    ];
+    for url in &targets {
+        assert!(
+            build_outbound_http_client(url, 5.0).await.is_err(),
+            "expected SSRF block for {url}"
+        );
+    }
+}
+
+#[test]
+fn test_radarr_adapter_validates_upstream_url() {
+    use std::net::Ipv4Addr;
+
+    use crate::metadata::MetadataClassifier;
+    use crate::radarr::{RadarrAdapter, RadarrConfig};
+
+    let dir = TempDir::new().unwrap();
+    let scheme = "http";
+    let bad_urls = [
+        format!("{scheme}://radarr.example.com/api/v3"),
+        format!("{scheme}://{}:7878/api/v2", Ipv4Addr::LOCALHOST),
+    ];
+    for bad_url in &bad_urls {
+        let res = RadarrAdapter::new(
+            RadarrConfig {
+                upstream_url: bad_url.clone(),
+                caller_key: "C".repeat(36),
+                backend_key: "B".repeat(36),
+                shared_caller_key: String::new(),
+                state_path: dir.path().join("radarr.db"),
+                upstream_host: None,
+                request_timeout: 5.0,
+                max_body_bytes: 256 * 1024,
+                allowed_root_folders: vec!["/movies".into()],
+                allowed_tag_ids: vec![],
+                minimum_availability: "released".into(),
+            },
+            MetadataClassifier {
+                policy_path: repo_policy_path(),
+                upstream_url: bad_url.clone(),
+                backend_key: "B".repeat(36),
+                upstream_host: None,
+                timeout_secs: 5.0,
+                rules_store: None,
+            },
+            None,
+            None,
+            None,
+        );
+        assert!(
+            res.is_err(),
+            "expected RadarrAdapter::new to reject {bad_url}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_data_plane_guard_auth_rate_limit_body_cap_and_concurrency() {
+    use std::net::Ipv4Addr;
+
+    use crate::auth::DATA_AUTH_MAX_FAILURES;
+    use crate::runtime::DATA_PLANE_MAX_CONCURRENCY;
+
+    let dir = TempDir::new().unwrap();
+    let r_caller = "R".repeat(36);
+    let r_backend = "r".repeat(36);
+    let scheme = "http";
+    let mut env = HashMap::new();
+    env.insert(
+        "RELAYARR_STATE_DIR".into(),
+        dir.path().to_string_lossy().to_string(),
+    );
+    env.insert(
+        "RADARR_POLICY_FILE".into(),
+        repo_policy_path().to_string_lossy().to_string(),
+    );
+    env.insert(
+        "RADARR_URL".into(),
+        format!("{scheme}://{}:9/api/v3", Ipv4Addr::LOCALHOST),
+    );
+    env.insert(
+        "RADARR_CALLER_KEY_FILE".into(),
+        write_secret(&dir, "r-caller", &r_caller),
+    );
+    env.insert(
+        "RADARR_KEY_FILE".into(),
+        write_secret(&dir, "r-backend", &r_backend),
+    );
+    env.insert(
+        "RELAYARR_ADMIN_KEY_FILE".into(),
+        write_secret(&dir, "admin", &"A".repeat(40)),
+    );
+    env.insert("RADARR_ROOT_FOLDERS".into(), r#"["/movies"]"#.into());
+
+    let state = Arc::new(GatewayState::new(env).expect("gateway state init"));
+    let data = build_data_router(Arc::clone(&state));
+
+    // 1. Unauthenticated oversized POST is rejected with 401 before body buffering / 413,
+    //    and spoofed X-Forwarded-For is ignored in audit context when RELAYARR_TRUST_PROXY is off.
+    let big_body = vec![b'a'; 300 * 1024];
+    let resp = data
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/radarr/api/v3/movie")
+                .header("x-forwarded-for", "198.51.100.77")
+                .body(Body::from(big_body.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    let audit_rows = state
+        .current()
+        .runtime
+        .audit
+        .as_ref()
+        .unwrap()
+        .query(&AuditQuery {
+            kind: Some("auth-failed".into()),
+            limit: 5,
+            ..Default::default()
+        });
+    assert_eq!(audit_rows.len(), 1);
+    assert!(
+        audit_rows[0]["context"].get("forwarded").is_none(),
+        "untrusted X-Forwarded-For must not be recorded in audit context: {}",
+        audit_rows[0]["context"]
+    );
+
+    // 2. Authenticated POST exceeding DATA_PLANE_MAX_BODY_BYTES (256 KiB) returns 413.
+    let resp = data
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/radarr/api/v3/movie")
+                .header("X-Api-Key", &r_caller)
+                .body(Body::from(big_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    // 3. Authenticated GET with Content-Length > 0 returns 400 before buffering.
+    let resp = data
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/radarr/api/v3/movie")
+                .header("X-Api-Key", &r_caller)
+                .header("Content-Length", "16")
+                .body(Body::from("0123456789abcdef"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    // 4. Concurrency semaphore exhaustion returns 503 + Retry-After: 1.
+    let permits: Vec<_> = (0..DATA_PLANE_MAX_CONCURRENCY)
+        .map(|_| {
+            state
+                .data_plane_permits
+                .clone()
+                .try_acquire_owned()
+                .expect("acquire permit")
+        })
+        .collect();
+    let resp = data
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/radarr/api/v3/movie")
+                .header("X-Api-Key", &r_caller)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        resp.headers()
+            .get(http::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok()),
+        Some("1")
+    );
+    drop(permits);
+
+    // 5. Remaining failures up to DATA_AUTH_MAX_FAILURES return 401; next request returns 429 + Retry-After: 60.
+    //    (1 failure was already recorded in step 1.)
+    for _ in 1..DATA_AUTH_MAX_FAILURES {
+        let resp = data
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/radarr/api/v3/movie")
+                    .header("X-Api-Key", "wrong-key")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+    let limited = data
+        .oneshot(
+            Request::builder()
+                .uri("/radarr/api/v3/movie")
+                .header("X-Api-Key", &r_caller)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        limited
+            .headers()
+            .get(http::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok()),
+        Some("60")
+    );
+}

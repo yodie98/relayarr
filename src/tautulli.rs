@@ -14,7 +14,10 @@ use serde_json::{Map, Value, json};
 
 use crate::actions::is_allowed_in;
 use crate::settings_store::SettingsStore;
-use crate::util::{as_strict_i64, build_service_http_client, ct_eq_str, validate_service_url};
+use crate::util::{
+    as_strict_i64, build_service_http_client, ct_eq_str, extract_single_caller_key,
+    validate_service_url, verify_caller_key,
+};
 
 #[derive(Clone)]
 pub struct TautulliConfig {
@@ -111,22 +114,14 @@ impl TautulliAdapter {
             .map(|(k, v)| (k.into_owned(), v.into_owned()))
             .collect();
 
-        let mut creds: Vec<String> = Vec::new();
-        for hv in headers.get_all("x-api-key") {
-            if let Ok(s) = hv.to_str() {
-                creds.push(s.to_string());
-            }
-        }
-        for (k, v) in &pairs {
-            if k == "apikey" {
-                creds.push(v.clone());
-            }
-        }
-        if creds.len() != 1
-            || !(ct_eq_str(&creds[0], &self.cfg.caller_key)
-                || (!self.cfg.shared_caller_key.is_empty()
-                    && ct_eq_str(&creds[0], &self.cfg.shared_caller_key)))
-        {
+        let Ok(presented_key) = extract_single_caller_key(&headers, &pairs) else {
+            return json_err(StatusCode::UNAUTHORIZED, "Unauthorized");
+        };
+        if !verify_caller_key(
+            &presented_key,
+            &self.cfg.caller_key,
+            &self.cfg.shared_caller_key,
+        ) {
             return json_err(StatusCode::UNAUTHORIZED, "Unauthorized");
         }
 

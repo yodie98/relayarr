@@ -327,6 +327,81 @@ impl LoginRateLimiter {
     }
 }
 
+// ---------------- data-plane auth rate limiting ----------------
+
+pub const DATA_AUTH_WINDOW_SECS: f64 = 60.0;
+pub const DATA_AUTH_MAX_FAILURES: usize = 30;
+pub const DATA_AUTH_MAX_BUCKETS: usize = 4096;
+
+#[derive(Default)]
+pub struct DataPlaneRateLimiter {
+    buckets: Mutex<HashMap<String, Vec<f64>>>,
+}
+
+impl DataPlaneRateLimiter {
+    fn prune_locked(map: &mut HashMap<String, Vec<f64>>, key: &str, now: f64) -> Vec<f64> {
+        if map.len() > 256 {
+            map.retain(|_, hits| {
+                hits.retain(|&t| now - t < DATA_AUTH_WINDOW_SECS);
+                !hits.is_empty()
+            });
+        }
+        let hits: Vec<f64> = map
+            .get(key)
+            .map(|v| {
+                v.iter()
+                    .copied()
+                    .filter(|&t| now - t < DATA_AUTH_WINDOW_SECS)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if hits.is_empty() {
+            map.remove(key);
+        } else {
+            map.insert(key.to_string(), hits.clone());
+        }
+        hits
+    }
+
+    pub fn is_limited(&self, peer: Option<SocketAddr>, headers: &HeaderMap) -> bool {
+        let key = LoginRateLimiter::client_key(peer, headers);
+        let mut map = self.buckets.lock().unwrap();
+        Self::prune_locked(&mut map, &key, now_secs()).len() >= DATA_AUTH_MAX_FAILURES
+    }
+
+    pub fn record_failure(&self, peer: Option<SocketAddr>, headers: &HeaderMap) {
+        let key = LoginRateLimiter::client_key(peer, headers);
+        let now = now_secs();
+        let mut map = self.buckets.lock().unwrap();
+        let mut hits = Self::prune_locked(&mut map, &key, now);
+        hits.push(now);
+        if hits.len() > DATA_AUTH_MAX_FAILURES {
+            let excess = hits.len() - DATA_AUTH_MAX_FAILURES;
+            hits.drain(..excess);
+        }
+        if !map.contains_key(&key) && map.len() >= DATA_AUTH_MAX_BUCKETS {
+            map.retain(|_, v| {
+                v.retain(|&t| now - t < DATA_AUTH_WINDOW_SECS);
+                !v.is_empty()
+            });
+            if map.len() >= DATA_AUTH_MAX_BUCKETS {
+                if let Some(oldest_key) = map
+                    .iter()
+                    .min_by(|(_, a), (_, b)| {
+                        let la = a.last().copied().unwrap_or(0.0);
+                        let lb = b.last().copied().unwrap_or(0.0);
+                        la.total_cmp(&lb)
+                    })
+                    .map(|(k, _)| k.clone())
+                {
+                    map.remove(&oldest_key);
+                }
+            }
+        }
+        map.insert(key, hits);
+    }
+}
+
 // ---------------- OIDC & AdminConfig ----------------
 
 pub const JWKS_FORCE_COOLDOWN_SECS: f64 = 30.0;

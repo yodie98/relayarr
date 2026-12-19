@@ -14,7 +14,8 @@ use serde_json::{Value, json};
 use crate::api_keys::ApiKeyStore;
 use crate::audit::AuditLog;
 use crate::auth::{
-    AdminConfig, LoginRateLimiter, RevokedSessionStore, derive_session_secret, hash_password,
+    AdminConfig, DataPlaneRateLimiter, LoginRateLimiter, RevokedSessionStore,
+    derive_session_secret, hash_password,
 };
 use crate::metadata::MetadataClassifier;
 use crate::notify::{Notifier, SmtpSettings};
@@ -28,6 +29,8 @@ use crate::util::{
     atomic_write_0600, fingerprint, is_valid_canonical_posix_root, load_secret_file,
     parse_json_strict, sha256_hex, validate_service_url,
 };
+
+pub const DATA_PLANE_MAX_CONCURRENCY: usize = 64;
 
 type TmdbDetailMap = HashMap<(String, i64), (Option<String>, Option<String>)>;
 type ProfileNameMap = HashMap<String, (f64, HashMap<i64, String>)>;
@@ -77,6 +80,8 @@ pub struct ActiveGateway {
 pub struct GatewayState {
     pub active: ArcSwap<ActiveGateway>,
     pub login_limiter: LoginRateLimiter,
+    pub data_auth_limiter: DataPlaneRateLimiter,
+    pub data_plane_permits: Arc<tokio::sync::Semaphore>,
     pub env: HashMap<String, String>,
 }
 
@@ -87,6 +92,8 @@ impl GatewayState {
         Ok(Self {
             active: ArcSwap::from(Arc::new(active)),
             login_limiter: LoginRateLimiter::default(),
+            data_auth_limiter: DataPlaneRateLimiter::default(),
+            data_plane_permits: Arc::new(tokio::sync::Semaphore::new(DATA_PLANE_MAX_CONCURRENCY)),
             env,
         })
     }

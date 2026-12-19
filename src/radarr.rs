@@ -22,7 +22,8 @@ use crate::metadata::MetadataClassifier;
 use crate::notify::Notifier;
 use crate::settings_store::SettingsStore;
 use crate::util::{
-    as_pos_i64, canonical_json, ct_eq_str, is_valid_canonical_posix_root, parse_json_strict,
+    as_pos_i64, canonical_json, ct_eq_str, extract_single_caller_key,
+    is_valid_canonical_posix_root, parse_json_strict, validate_service_url, verify_caller_key,
 };
 
 #[derive(Clone)]
@@ -111,6 +112,7 @@ impl RadarrAdapter {
         audit: Option<Arc<AuditLog>>,
         notifier: Option<Arc<Notifier>>,
     ) -> Result<Self, String> {
+        validate_service_url("radarr", &cfg.upstream_url)?;
         if cfg.caller_key.len() < 32
             || cfg.backend_key.len() < 32
             || ct_eq_str(&cfg.caller_key, &cfg.backend_key)
@@ -234,25 +236,16 @@ impl RadarrAdapter {
             .map(|(k, v)| (k.into_owned(), v.into_owned()))
             .collect();
 
-        let mut creds: Vec<String> = Vec::new();
-        for hv in headers.get_all("x-api-key") {
-            if let Ok(s) = hv.to_str() {
-                creds.push(s.to_string());
-            }
-        }
-        for (k, v) in &pairs {
-            if k == "apikey" {
-                creds.push(v.clone());
-            }
-        }
-        if creds.len() != 1
-            || !(ct_eq_str(&creds[0], &self.cfg.caller_key)
-                || (!self.cfg.shared_caller_key.is_empty()
-                    && ct_eq_str(&creds[0], &self.cfg.shared_caller_key)))
-        {
+        let Ok(presented_key) = extract_single_caller_key(&headers, &pairs) else {
+            return json_err(StatusCode::UNAUTHORIZED, "Unauthorized");
+        };
+        if !verify_caller_key(
+            &presented_key,
+            &self.cfg.caller_key,
+            &self.cfg.shared_caller_key,
+        ) {
             return json_err(StatusCode::UNAUTHORIZED, "Unauthorized");
         }
-        let presented_key = creds.remove(0);
 
         // 2. Raw path hardening
         let raw_path = uri.path();

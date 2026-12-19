@@ -24,7 +24,8 @@ use crate::rules::{RulesStore, evaluate, sonarr_context};
 use crate::settings_store::SettingsStore;
 use crate::util::{
     as_pos_i64, as_strict_i64, build_service_http_client, canonical_json, ct_eq_str,
-    is_valid_canonical_posix_root, parse_json_strict, validate_service_url,
+    extract_single_caller_key, is_valid_canonical_posix_root, parse_json_strict,
+    validate_service_url, verify_caller_key,
 };
 
 #[derive(Clone)]
@@ -1306,25 +1307,16 @@ impl SonarrAdapter {
             .map(|(k, v)| (k.into_owned(), v.into_owned()))
             .collect();
 
-        let mut creds: Vec<String> = Vec::new();
-        for hv in headers.get_all("x-api-key") {
-            if let Ok(s) = hv.to_str() {
-                creds.push(s.to_string());
-            }
-        }
-        for (k, v) in &pairs {
-            if k == "apikey" {
-                creds.push(v.clone());
-            }
-        }
+        let presented_key =
+            extract_single_caller_key(&headers, &pairs).map_err(|_| SonarrErr::Rejected(401))?;
         req_cond(
-            creds.len() == 1
-                && (ct_eq_str(&creds[0], &self.cfg.caller_key)
-                    || (!self.cfg.shared_caller_key.is_empty()
-                        && ct_eq_str(&creds[0], &self.cfg.shared_caller_key))),
+            verify_caller_key(
+                &presented_key,
+                &self.cfg.caller_key,
+                &self.cfg.shared_caller_key,
+            ),
             401,
         )?;
-        let presented_key = creds.remove(0);
 
         let raw_path = uri.path();
         let sub_path = raw_path.strip_prefix("/sonarr").unwrap_or(raw_path);

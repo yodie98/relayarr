@@ -32,6 +32,44 @@ pub fn ct_eq_str(a: &str, b: &str) -> bool {
     ct_eq(a.as_bytes(), b.as_bytes())
 }
 
+/// Extract exactly one caller API key across `X-Api-Key` headers and `apikey` query params.
+/// Fails closed if any `X-Api-Key` header is non-UTF-8 or empty, or if zero or multiple keys are sent.
+pub fn extract_single_caller_key(
+    headers: &http::HeaderMap,
+    query_pairs: &[(String, String)],
+) -> Result<String, ()> {
+    let mut creds: Vec<String> = Vec::with_capacity(2);
+    for hv in headers.get_all("x-api-key") {
+        let s = hv.to_str().map_err(|_| ())?.trim();
+        if s.is_empty() {
+            return Err(());
+        }
+        creds.push(s.to_string());
+    }
+    for (k, v) in query_pairs {
+        if k == "apikey" {
+            let s = v.trim();
+            if s.is_empty() {
+                return Err(());
+            }
+            creds.push(s.to_string());
+        }
+    }
+    if creds.len() != 1 {
+        return Err(());
+    }
+    Ok(creds.remove(0))
+}
+
+/// Constant-time verification against a service's primary caller key or optional shared Seerr key.
+pub fn verify_caller_key(presented: &str, primary: &str, shared: &str) -> bool {
+    if presented.is_empty() {
+        return false;
+    }
+    (!primary.is_empty() && ct_eq_str(presented, primary))
+        || (!shared.is_empty() && ct_eq_str(presented, shared))
+}
+
 /// Full lowercase hex SHA-256 of UTF-8 string.
 pub fn sha256_hex(value: &str) -> String {
     let mut h = Sha256::new();
@@ -271,6 +309,50 @@ pub fn validate_app_url(raw: &str) -> Result<String, String> {
     } else {
         stripped.to_string()
     })
+}
+
+/// Build an outbound HTTP client for user-configured app/webhook URLs, pinning resolved
+/// host addresses and rejecting link-local/unspecified targets to block DNS rebinding.
+pub async fn build_outbound_http_client(
+    raw: &str,
+    timeout_secs: f64,
+) -> Result<reqwest::Client, String> {
+    let clean = validate_app_url(raw)?;
+    let url = Url::parse(&clean).map_err(|_| "Invalid outbound URL".to_string())?;
+    let host = url
+        .host_str()
+        .ok_or_else(|| "Invalid outbound URL".to_string())?;
+    let port = url
+        .port_or_known_default()
+        .ok_or_else(|| "Invalid outbound URL".to_string())?;
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+
+    let mut builder = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs_f64(timeout_secs.max(1.0)));
+
+    if let Ok(ip) = bare.parse::<IpAddr>() {
+        if is_forbidden_outbound_ip(ip) {
+            return Err("Outbound target resolves to a forbidden address".to_string());
+        }
+    } else {
+        let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((bare, port))
+            .await
+            .map_err(|_| "Unable to resolve outbound host".to_string())?
+            .collect();
+        if addrs.is_empty() || addrs.iter().any(|a| is_forbidden_outbound_ip(a.ip())) {
+            return Err("Outbound target resolves to a forbidden address".to_string());
+        }
+        builder = builder.resolve_to_addrs(bare, &addrs);
+    }
+
+    builder
+        .build()
+        .map_err(|_| "Unable to build outbound HTTP client".to_string())
 }
 
 /// Atomic write with 0700 parent dir, 0600 file perms, optional `.bak` copy.

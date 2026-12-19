@@ -9,9 +9,8 @@ use lettre::transport::smtp::authentication::Credentials;
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use serde_json::{Value, json};
 
-use crate::metadata::build_http_client;
 use crate::settings_store::SettingsStore;
-use crate::util::{now_secs, validate_app_url};
+use crate::util::{build_outbound_http_client, now_secs, validate_app_url};
 
 /// Validate an ntfy topic segment (single path segment, no traversal or query/fragment delimiters).
 pub fn validate_ntfy_topic(topic: &str) -> Result<&str, String> {
@@ -156,11 +155,13 @@ impl Notifier {
 
     async fn send_discord(url: &str, subject: &str, body: &str) -> Result<(), String> {
         let clean_url = validate_app_url(url).map_err(|_| "InvalidWebhookUrl".to_string())?;
+        let client = build_outbound_http_client(&clean_url, 10.0)
+            .await
+            .map_err(|_| "InvalidWebhookUrl".to_string())?;
         let content: String = format!("**{subject}**\n{body}")
             .chars()
             .take(1900)
             .collect();
-        let client = build_http_client(10.0);
         let r = client
             .post(&clean_url)
             .json(&json!({ "content": content }))
@@ -182,9 +183,11 @@ impl Notifier {
     ) -> Result<(), String> {
         let clean_url = validate_app_url(url).map_err(|_| "InvalidNtfyUrl".to_string())?;
         let clean_topic = validate_ntfy_topic(topic)?;
+        let client = build_outbound_http_client(&clean_url, 10.0)
+            .await
+            .map_err(|_| "InvalidNtfyUrl".to_string())?;
         let target = format!("{clean_url}/{clean_topic}");
         let title: String = subject.chars().take(120).collect();
-        let client = build_http_client(10.0);
         let mut req = client
             .post(&target)
             .header("Title", title)
@@ -201,7 +204,9 @@ impl Notifier {
 
     async fn send_webhook(url: &str, kind: &str, subject: &str, body: &str) -> Result<(), String> {
         let clean_url = validate_app_url(url).map_err(|_| "InvalidWebhookUrl".to_string())?;
-        let client = build_http_client(10.0);
+        let client = build_outbound_http_client(&clean_url, 10.0)
+            .await
+            .map_err(|_| "InvalidWebhookUrl".to_string())?;
         let r = client
             .post(&clean_url)
             .json(&json!({
