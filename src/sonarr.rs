@@ -24,7 +24,7 @@ use crate::rules::{RulesStore, evaluate, sonarr_context};
 use crate::settings_store::SettingsStore;
 use crate::util::{
     as_pos_i64, as_strict_i64, build_service_http_client, canonical_json, ct_eq_str,
-    extract_single_caller_key, is_valid_canonical_posix_root, parse_json_strict,
+    extract_single_caller_key, is_valid_canonical_posix_root, parse_json_strict, read_capped_body,
     validate_service_url, verify_caller_key,
 };
 
@@ -309,11 +309,9 @@ impl SonarrAdapter {
         } else {
             4 * 1024 * 1024
         };
-        let mut raw = Vec::new();
-        while let Ok(Some(chunk)) = resp.chunk().await {
-            req_cond(raw.len() + chunk.len() <= limit, 503)?;
-            raw.extend_from_slice(&chunk);
-        }
+        let raw = read_capped_body(&mut resp, limit)
+            .await
+            .map_err(|_| SonarrErr::Rejected(503))?;
         if raw.is_empty() && method == reqwest::Method::DELETE {
             return Ok(json!({ "ok": true }));
         }
@@ -1532,10 +1530,7 @@ impl SonarrAdapter {
         } else if route == "episode/monitor" && method == Method::PUT {
             req_cond(self.is_action_allowed("monitor_episodes"), 403)?;
         } else if route == "command" && method == Method::POST {
-            if matches!(
-                bobj.get("name").and_then(|v| v.as_str()),
-                Some("MissingEpisodeSearch" | "EpisodeSearch")
-            ) {
+            if bobj.get("name").and_then(|v| v.as_str()) == Some("MissingEpisodeSearch") {
                 req_cond(self.is_action_allowed("search_episodes"), 403)?;
             } else {
                 return Err(SonarrErr::Rejected(403));

@@ -425,9 +425,7 @@ pub fn classify_request(
             if m == "POST" && route == "command" {
                 return match command_name {
                     "RefreshMonitoredDownloads" => (Some("sonarr"), Some("refresh_downloads")),
-                    "MissingEpisodeSearch" | "EpisodeSearch" => {
-                        (Some("sonarr"), Some("search_episodes"))
-                    }
+                    "MissingEpisodeSearch" => (Some("sonarr"), Some("search_episodes")),
                     _ => (Some("sonarr"), None),
                 };
             }

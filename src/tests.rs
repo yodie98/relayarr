@@ -3879,3 +3879,366 @@ async fn test_data_plane_guard_auth_rate_limit_body_cap_and_concurrency() {
         Some("60")
     );
 }
+
+#[tokio::test]
+async fn test_truncated_upstream_stream_fails_closed_across_adapters() {
+    use axum::body::Bytes;
+    use axum::http::HeaderMap;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use crate::metadata::MetadataClassifier;
+    use crate::radarr::{RadarrAdapter, RadarrConfig};
+    use crate::sonarr::{SonarrAdapter, SonarrConfig};
+    use crate::tautulli::{TautulliAdapter, TautulliConfig};
+    use crate::util::{BodyReadError, read_capped_body};
+
+    // Raw TCP server that sends 200 OK with Content-Length: 1000 and closes after 15 bytes.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut req_buf = [0u8; 2048];
+                let _ = sock.read(&mut req_buf).await;
+                let _ = sock
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1000\r\nConnection: close\r\n\r\n{\"partial\":true",
+                    )
+                    .await;
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+
+    // Direct helper check: truncated stream -> BodyReadError::Stream, oversized -> TooLarge.
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let mut resp = client
+        .get(format!("http://{addr}/api/v3/movie"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        read_capped_body(&mut resp, 4096).await,
+        Err(BodyReadError::Stream)
+    );
+    let mut resp_small_cap = client
+        .get(format!("http://{addr}/api/v3/movie"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        read_capped_body(&mut resp_small_cap, 100).await,
+        Err(BodyReadError::TooLarge)
+    );
+
+    let dir = TempDir::new().unwrap();
+    let caller = "C".repeat(36);
+    let backend = "B".repeat(36);
+    let store = Arc::new(SettingsStore::open(dir.path().join("settings.json")).unwrap());
+    store
+        .update(&json!({
+            "actions": { "radarr": { "delete_movie": { "enabled": true } } }
+        }))
+        .unwrap();
+
+    let radarr = RadarrAdapter::new(
+        RadarrConfig {
+            upstream_url: format!("http://{addr}/api/v3"),
+            caller_key: caller.clone(),
+            backend_key: backend.clone(),
+            shared_caller_key: String::new(),
+            state_path: dir.path().join("radarr.db"),
+            upstream_host: None,
+            request_timeout: 5.0,
+            max_body_bytes: 256 * 1024,
+            allowed_root_folders: vec!["/movies".into()],
+            allowed_tag_ids: vec![],
+            minimum_availability: "released".into(),
+        },
+        MetadataClassifier {
+            policy_path: repo_policy_path(),
+            upstream_url: format!("http://{addr}/api/v3"),
+            backend_key: backend.clone(),
+            upstream_host: None,
+            timeout_secs: 5.0,
+            rules_store: None,
+        },
+        Some(Arc::clone(&store)),
+        None,
+        None,
+    )
+    .unwrap();
+
+    let mut headers = HeaderMap::new();
+    headers.insert("x-api-key", caller.parse().unwrap());
+    let get_resp = radarr
+        .handle(
+            Method::GET,
+            "/radarr/api/v3/movie".parse().unwrap(),
+            headers.clone(),
+            Bytes::new(),
+        )
+        .await;
+    assert_eq!(get_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    let del_resp = radarr
+        .handle(
+            Method::DELETE,
+            "/radarr/api/v3/movie/99".parse().unwrap(),
+            headers.clone(),
+            Bytes::new(),
+        )
+        .await;
+    assert_eq!(del_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    let sonarr = SonarrAdapter::new(
+        SonarrConfig {
+            upstream_url: format!("http://{addr}/api/v3"),
+            caller_key: caller.clone(),
+            backend_key: backend.clone(),
+            shared_caller_key: String::new(),
+            state_path: dir.path().join("sonarr.db"),
+            allowed_root_folders: vec!["/tv".into()],
+            request_timeout: 5.0,
+        },
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let s_resp = sonarr
+        .handle(
+            Method::GET,
+            "/sonarr/api/v3/series".parse().unwrap(),
+            headers.clone(),
+            Bytes::new(),
+        )
+        .await;
+    assert_eq!(s_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    let tautulli = TautulliAdapter::new(
+        TautulliConfig {
+            upstream_url: format!("http://{addr}/api/v2"),
+            caller_key: caller,
+            backend_key: backend,
+            shared_caller_key: String::new(),
+            request_timeout: 5.0,
+        },
+        None,
+    )
+    .unwrap();
+    let t_resp = tautulli
+        .handle(
+            Method::GET,
+            "/tautulli/api/v2?cmd=get_tautulli_info".parse().unwrap(),
+            headers,
+            Bytes::new(),
+        )
+        .await;
+    assert_eq!(t_resp.status(), StatusCode::BAD_GATEWAY);
+}
+
+#[tokio::test]
+async fn test_radarr_put_movie_preserves_caller_minimum_availability() {
+    use std::sync::Mutex;
+
+    use axum::body::Bytes;
+    use axum::http::HeaderMap;
+    use axum::routing::put;
+
+    use crate::metadata::MetadataClassifier;
+    use crate::radarr::{RadarrAdapter, RadarrConfig};
+
+    let captured = Arc::new(Mutex::new(None::<Value>));
+    let captured_put = Arc::clone(&captured);
+
+    let existing_movie = json!({
+        "id": 10,
+        "tmdbId": 550,
+        "title": "Fight Club",
+        "titleSlug": "fight-club-550",
+        "year": 1999,
+        "qualityProfileId": 4,
+        "path": "/movies/Fight Club (1999)",
+        "rootFolderPath": "/movies",
+        "monitored": false,
+        "minimumAvailability": "released",
+        "hasFile": false,
+        "movieFileId": 0,
+        "tags": []
+    });
+    let existing_for_get = existing_movie.clone();
+
+    let mock = Router::new()
+        .route(
+            "/api/v3/movie/10",
+            get(move || {
+                let m = existing_for_get.clone();
+                async move { Json(m) }
+            }),
+        )
+        .route(
+            "/api/v3/movie/lookup",
+            get(|| async {
+                Json(json!([{
+                    "tmdbId": 550,
+                    "title": "Fight Club",
+                    "year": 1999,
+                    "ratings": { "imdb": { "value": 7.0, "votes": 1000 } }
+                }]))
+            }),
+        )
+        .route(
+            "/api/v3/qualityprofile",
+            get(|| async { Json(json!([{"id": 4, "name": "HD-1080p"}])) }),
+        )
+        .route(
+            "/api/v3/queue",
+            get(|| async { Json(json!({"totalRecords": 0, "records": []})) }),
+        )
+        .route(
+            "/api/v3/movie",
+            put(move |Json(body): Json<Value>| {
+                let cap = Arc::clone(&captured_put);
+                async move {
+                    *cap.lock().unwrap() = Some(body.clone());
+                    Json(body)
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, mock).await;
+    });
+
+    let dir = TempDir::new().unwrap();
+    let caller = "C".repeat(36);
+    let backend = "B".repeat(36);
+    let radarr = RadarrAdapter::new(
+        RadarrConfig {
+            upstream_url: format!("http://{addr}/api/v3"),
+            caller_key: caller.clone(),
+            backend_key: backend.clone(),
+            shared_caller_key: String::new(),
+            state_path: dir.path().join("radarr.db"),
+            upstream_host: None,
+            request_timeout: 5.0,
+            max_body_bytes: 256 * 1024,
+            allowed_root_folders: vec!["/movies".into()],
+            allowed_tag_ids: vec![],
+            minimum_availability: "released".into(),
+        },
+        MetadataClassifier {
+            policy_path: repo_policy_path(),
+            upstream_url: format!("http://{addr}/api/v3"),
+            backend_key: backend,
+            upstream_host: None,
+            timeout_secs: 5.0,
+            rules_store: None,
+        },
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+
+    let mut headers = HeaderMap::new();
+    headers.insert("x-api-key", caller.parse().unwrap());
+    let put_body = json!({
+        "id": 10,
+        "tmdbId": 550,
+        "title": "Fight Club",
+        "titleSlug": "fight-club-550",
+        "year": 1999,
+        "qualityProfileId": 4,
+        "rootFolderPath": "/movies",
+        "monitored": true,
+        "minimumAvailability": "announced",
+        "tags": [],
+        "addOptions": { "searchForMovie": false }
+    });
+    let resp = radarr
+        .handle(
+            Method::PUT,
+            "/radarr/api/v3/movie".parse().unwrap(),
+            headers,
+            Bytes::from(put_body.to_string()),
+        )
+        .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let forwarded = captured
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("upstream PUT /movie must be called");
+    assert_eq!(forwarded["minimumAvailability"], json!("announced"));
+}
+
+#[tokio::test]
+async fn test_sonarr_direct_episode_search_consistently_rejected_and_classified() {
+    use axum::body::Bytes;
+    use axum::http::HeaderMap;
+
+    use crate::sonarr::{SonarrAdapter, SonarrConfig};
+
+    // Policy classification treats direct EpisodeSearch as an unlisted/always-blocked command
+    // (always notifies even when search_episodes.notify is false).
+    let actions = json!({
+        "sonarr": { "search_episodes": { "enabled": true, "notify": false } }
+    });
+    assert_eq!(
+        classify_request("/sonarr/api/v3/command", "POST", "MissingEpisodeSearch"),
+        (Some("sonarr"), Some("search_episodes"))
+    );
+    assert_eq!(
+        classify_request("/sonarr/api/v3/command", "POST", "EpisodeSearch"),
+        (Some("sonarr"), None)
+    );
+    assert!(!should_notify_denied_in(
+        &actions,
+        "/sonarr/api/v3/command",
+        "POST",
+        "MissingEpisodeSearch"
+    ));
+    assert!(should_notify_denied_in(
+        &actions,
+        "/sonarr/api/v3/command",
+        "POST",
+        "EpisodeSearch"
+    ));
+
+    // Runtime rejects direct EpisodeSearch with 403 before touching upstream.
+    let dir = TempDir::new().unwrap();
+    let caller = "C".repeat(36);
+    let backend = "B".repeat(36);
+    let sonarr = SonarrAdapter::new(
+        SonarrConfig {
+            upstream_url: "http://127.0.0.1:9/api/v3".into(),
+            caller_key: caller.clone(),
+            backend_key: backend,
+            shared_caller_key: String::new(),
+            state_path: dir.path().join("sonarr.db"),
+            allowed_root_folders: vec!["/tv".into()],
+            request_timeout: 5.0,
+        },
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert("x-api-key", caller.parse().unwrap());
+    let resp = sonarr
+        .handle(
+            Method::POST,
+            "/sonarr/api/v3/command".parse().unwrap(),
+            headers,
+            Bytes::from(r#"{"name":"EpisodeSearch","episodeIds":[1,2]}"#),
+        )
+        .await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+}

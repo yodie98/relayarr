@@ -16,7 +16,7 @@ use crate::actions::is_allowed_in;
 use crate::settings_store::SettingsStore;
 use crate::util::{
     as_strict_i64, build_service_http_client, ct_eq_str, extract_single_caller_key,
-    validate_service_url, verify_caller_key,
+    read_capped_body, validate_service_url, verify_caller_key,
 };
 
 #[derive(Clone)]
@@ -216,26 +216,32 @@ impl TautulliAdapter {
             return json_err(StatusCode::FORBIDDEN, "Unsupported command arguments");
         }
 
-        let req_fut = self
-            .http_client
-            .get(&self.cfg.upstream_url)
-            .query(&params)
-            .header("X-Api-Key", &self.cfg.backend_key)
-            .send();
+        let fetch_fut = async {
+            let mut resp = self
+                .http_client
+                .get(&self.cfg.upstream_url)
+                .query(&params)
+                .header("X-Api-Key", &self.cfg.backend_key)
+                .send()
+                .await
+                .map_err(|_| ())?;
+            if resp.status().as_u16() != 200 {
+                return Err(());
+            }
+            read_capped_body(&mut resp, 4 * 1024 * 1024)
+                .await
+                .map_err(|_| ())
+        };
 
-        let Ok(Ok(resp)) = tokio::time::timeout(
+        let Ok(Ok(raw)) = tokio::time::timeout(
             Duration::from_secs_f64(self.cfg.request_timeout.max(0.1)),
-            req_fut,
+            fetch_fut,
         )
         .await
         else {
             return json_err(StatusCode::BAD_GATEWAY, "Tautulli unavailable");
         };
-
-        if resp.status().as_u16() != 200 {
-            return json_err(StatusCode::BAD_GATEWAY, "Tautulli unavailable");
-        }
-        let Ok(body) = resp.json::<Value>().await else {
+        let Ok(body) = serde_json::from_slice::<Value>(&raw) else {
             return json_err(StatusCode::BAD_GATEWAY, "Tautulli unavailable");
         };
         let Some(envelope) = body.get("response").and_then(|v| v.as_object()) else {

@@ -355,6 +355,44 @@ pub async fn build_outbound_http_client(
         .map_err(|_| "Unable to build outbound HTTP client".to_string())
 }
 
+/// Failure modes for [`read_capped_body`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BodyReadError {
+    TooLarge,
+    Stream,
+}
+
+/// Stream an upstream `reqwest::Response` body into memory up to `max_bytes`.
+/// Fails closed on stream errors instead of silently returning a truncated body,
+/// and rejects oversized payloads before buffering them into memory.
+pub async fn read_capped_body(
+    resp: &mut reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, BodyReadError> {
+    if let Some(cl) = resp.content_length() {
+        if cl > max_bytes as u64 {
+            return Err(BodyReadError::TooLarge);
+        }
+    }
+    let initial_cap = resp
+        .content_length()
+        .map(|cl| (cl as usize).min(max_bytes).min(64 * 1024))
+        .unwrap_or(0);
+    let mut buf = Vec::with_capacity(initial_cap);
+    loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => {
+                if buf.len().saturating_add(chunk.len()) > max_bytes {
+                    return Err(BodyReadError::TooLarge);
+                }
+                buf.extend_from_slice(&chunk);
+            }
+            Ok(None) => return Ok(buf),
+            Err(_) => return Err(BodyReadError::Stream),
+        }
+    }
+}
+
 /// Atomic write with 0700 parent dir, 0600 file perms, optional `.bak` copy.
 pub fn atomic_write_0600(path: &Path, content: &str, write_bak: bool) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
