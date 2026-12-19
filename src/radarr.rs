@@ -22,8 +22,9 @@ use crate::metadata::MetadataClassifier;
 use crate::notify::Notifier;
 use crate::settings_store::SettingsStore;
 use crate::util::{
-    as_pos_i64, canonical_json, ct_eq_str, extract_single_caller_key,
-    is_valid_canonical_posix_root, parse_json_strict, validate_service_url, verify_caller_key,
+    BodyReadError, as_pos_i64, canonical_json, ct_eq_str, extract_single_caller_key,
+    is_valid_canonical_posix_root, parse_json_strict, read_capped_body, validate_service_url,
+    verify_caller_key,
 };
 
 #[derive(Clone)]
@@ -873,16 +874,21 @@ impl RadarrAdapter {
                 "Upstream rejected handoff or is unavailable",
             );
         }
-        let mut raw = Vec::new();
-        while let Ok(Some(chunk)) = resp.chunk().await {
-            if raw.len() + chunk.len() > limit {
+        let raw = match read_capped_body(&mut resp, limit).await {
+            Ok(bytes) => bytes,
+            Err(BodyReadError::TooLarge) => {
                 return json_err(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "Upstream response too large",
                 );
             }
-            raw.extend_from_slice(&chunk);
-        }
+            Err(BodyReadError::Stream) => {
+                return json_err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Handoff failed or outcome uncertain; no automatic retry",
+                );
+            }
+        };
         if route == "system/status" {
             if let Ok(mut payload) = serde_json::from_slice::<Value>(&raw) {
                 if let Some(obj) = payload.as_object_mut() {
@@ -920,7 +926,7 @@ impl RadarrAdapter {
         if let Some(body) = json_body {
             req = req.json(&body);
         }
-        let Ok(resp) = req.send().await else {
+        let Ok(mut resp) = req.send().await else {
             return json_err(StatusCode::SERVICE_UNAVAILABLE, "Upstream unavailable");
         };
         let status = resp.status().as_u16();
@@ -933,11 +939,17 @@ impl RadarrAdapter {
             .next()
             .unwrap_or("application/json")
             .to_string();
-        let bytes = resp.bytes().await.unwrap_or_default();
-        let capped = if bytes.len() > 4 * 1024 * 1024 {
-            bytes.slice(..4 * 1024 * 1024)
-        } else {
-            bytes
+        let raw = match read_capped_body(&mut resp, 4 * 1024 * 1024).await {
+            Ok(bytes) => bytes,
+            Err(BodyReadError::TooLarge) => {
+                return json_err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Upstream response too large",
+                );
+            }
+            Err(BodyReadError::Stream) => {
+                return json_err(StatusCode::SERVICE_UNAVAILABLE, "Upstream unavailable");
+            }
         };
         if (200..300).contains(&status) {
             self.record_success(
@@ -952,7 +964,7 @@ impl RadarrAdapter {
         Response::builder()
             .status(status)
             .header(http::header::CONTENT_TYPE, ct)
-            .body(axum::body::Body::from(capped))
+            .body(axum::body::Body::from(raw))
             .unwrap()
     }
 
@@ -1105,13 +1117,14 @@ impl RadarrAdapter {
                         }
                     }
                     let add_opts = body["addOptions"].clone();
+                    let min_avail = body
+                        .get("minimumAvailability")
+                        .cloned()
+                        .unwrap_or_else(|| Value::String(self.cfg.minimum_availability.clone()));
                     let mut rebuilt = mval.clone();
                     if let Some(obj) = rebuilt.as_object_mut() {
                         obj.insert("monitored".into(), Value::Bool(true));
-                        obj.insert(
-                            "minimumAvailability".into(),
-                            Value::String(self.cfg.minimum_availability.clone()),
-                        );
+                        obj.insert("minimumAvailability".into(), min_avail);
                         obj.insert(
                             "tags".into(),
                             Value::Array(fresh_tags.into_iter().map(|t| json!(t)).collect()),
@@ -1467,14 +1480,20 @@ impl RadarrAdapter {
         let limit = 4 * 1024 * 1024;
         let mut raw = Vec::new();
         if (200..300).contains(&status_code) {
-            while let Ok(Some(chunk)) = upstream.chunk().await {
-                if raw.len() + chunk.len() > limit {
+            match read_capped_body(&mut upstream, limit).await {
+                Ok(bytes) => raw = bytes,
+                Err(BodyReadError::TooLarge) => {
                     return json_err(
                         StatusCode::SERVICE_UNAVAILABLE,
                         "Upstream response too large",
                     );
                 }
-                raw.extend_from_slice(&chunk);
+                Err(BodyReadError::Stream) => {
+                    return json_err(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Handoff failed or outcome uncertain; no automatic retry",
+                    );
+                }
             }
         }
         if !(200..300).contains(&status_code) {

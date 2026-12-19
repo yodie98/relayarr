@@ -45,6 +45,8 @@ impl SmtpSettings {
     }
 }
 
+const MAX_THROTTLE_ENTRIES: usize = 1024;
+
 pub struct Notifier {
     pub settings: SmtpSettings,
     pub throttle_secs: f64,
@@ -105,6 +107,26 @@ impl Notifier {
         }
     }
 
+    fn prune_and_insert_locked(
+        map: &mut HashMap<(String, String), f64>,
+        key: (String, String),
+        now: f64,
+        throttle_secs: f64,
+    ) {
+        let cutoff = now - throttle_secs.max(0.0);
+        map.retain(|_, &mut ts| ts > cutoff);
+        if !map.contains_key(&key) && map.len() >= MAX_THROTTLE_ENTRIES {
+            if let Some(oldest_key) = map
+                .iter()
+                .min_by(|(_, a), (_, b)| a.total_cmp(b))
+                .map(|(k, _)| k.clone())
+            {
+                map.remove(&oldest_key);
+            }
+        }
+        map.insert(key, now);
+    }
+
     fn allow(&self, kind: &str, subject: &str) -> bool {
         let now = now_secs();
         let mut map = self.last_sent.lock().unwrap();
@@ -114,7 +136,7 @@ impl Notifier {
                 return false;
             }
         }
-        map.insert(key, now);
+        Self::prune_and_insert_locked(&mut map, key, now, self.throttle_secs);
         true
     }
 
@@ -232,8 +254,14 @@ impl Notifier {
             return false;
         }
         if force {
+            let now = now_secs();
             let mut map = self.last_sent.lock().unwrap();
-            map.insert((kind.to_string(), subject.to_string()), now_secs());
+            Self::prune_and_insert_locked(
+                &mut map,
+                (kind.to_string(), subject.to_string()),
+                now,
+                self.throttle_secs,
+            );
         }
         let me = Arc::clone(self);
         let kind_s = kind.to_string();
@@ -409,5 +437,35 @@ mod tests {
                 .unwrap_err(),
             "InvalidNtfyTopic"
         );
+    }
+
+    #[test]
+    fn throttle_map_prunes_expired_and_enforces_cap() {
+        let mut map = HashMap::new();
+        // Insert an expired entry and an active entry.
+        map.insert(("blocked".into(), "old".into()), 100.0);
+        map.insert(("blocked".into(), "fresh".into()), 195.0);
+
+        Notifier::prune_and_insert_locked(&mut map, ("blocked".into(), "new".into()), 200.0, 60.0);
+        assert!(!map.contains_key(&("blocked".into(), "old".into())));
+        assert!(map.contains_key(&("blocked".into(), "fresh".into())));
+        assert!(map.contains_key(&("blocked".into(), "new".into())));
+
+        // Fill beyond MAX_THROTTLE_ENTRIES within the active window and verify the cap holds.
+        let mut big = HashMap::new();
+        for i in 0..(MAX_THROTTLE_ENTRIES + 50) {
+            Notifier::prune_and_insert_locked(
+                &mut big,
+                ("blocked".into(), format!("subj-{i}")),
+                1000.0 + (i as f64) * 0.001,
+                3600.0,
+            );
+        }
+        assert_eq!(big.len(), MAX_THROTTLE_ENTRIES);
+        assert!(!big.contains_key(&("blocked".into(), "subj-0".into())));
+        assert!(big.contains_key(&(
+            "blocked".into(),
+            format!("subj-{}", MAX_THROTTLE_ENTRIES + 49)
+        )));
     }
 }
