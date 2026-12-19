@@ -10,38 +10,6 @@ pub(super) fn header_count(headers: &HeaderMap, name: &str) -> usize {
         .count()
 }
 
-pub(super) fn query_key_count(query: &str, name: &str) -> usize {
-    url::form_urlencoded::parse(query.as_bytes())
-        .filter(|(k, v)| k == name && !v.trim().is_empty())
-        .count()
-}
-
-/// Which credential slot was used, and one presented value for fingerprinting.
-/// The value is never written to the audit log; only its fingerprint is.
-pub(super) fn presented_key_info(headers: &HeaderMap, query: &str) -> (String, String) {
-    let header_n =
-        header_count(headers, "x-api-key") + header_count(headers, "x-relayarr-admin-key");
-    let query_n = query_key_count(query, "apikey");
-    let header_key = headers
-        .get("x-api-key")
-        .or_else(|| headers.get("x-relayarr-admin-key"))
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    let query_key = url::form_urlencoded::parse(query.as_bytes())
-        .find(|(k, v)| k == "apikey" && !v.trim().is_empty())
-        .map(|(_, v)| v.into_owned());
-    let src = match (header_n > 0, query_n > 0, header_n + query_n > 1) {
-        (_, _, true) => "both",
-        (true, false, false) => "header",
-        (false, true, false) => "query",
-        _ => "none",
-    };
-    let presented = header_key.or(query_key).unwrap_or_default();
-    (src.to_string(), presented)
-}
-
 pub(super) fn plain_header(headers: &HeaderMap, name: &str, max: usize) -> Option<String> {
     let raw = headers.get(name)?.to_str().ok()?.trim();
     if raw.is_empty() {
@@ -49,25 +17,6 @@ pub(super) fn plain_header(headers: &HeaderMap, name: &str, max: usize) -> Optio
     }
     let clean: String = raw.chars().filter(|c| !c.is_control()).take(max).collect();
     if clean.is_empty() { None } else { Some(clean) }
-}
-
-pub(super) fn request_host(headers: &HeaderMap) -> Option<String> {
-    let host = plain_header(headers, "host", 120)?;
-    if host.contains([' ', '@', '/', '\\']) {
-        return None;
-    }
-    Some(host)
-}
-
-pub(super) fn safe_cmd(query: &str) -> Option<String> {
-    let cmd = url::form_urlencoded::parse(query.as_bytes())
-        .find(|(k, _)| k == "cmd")
-        .map(|(_, v)| v.into_owned())?;
-    if (1..=40).contains(&cmd.len()) && cmd.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-        Some(cmd)
-    } else {
-        None
-    }
 }
 
 pub(super) fn matched_caller(rt: &GatewayRuntime, presented: &str) -> String {
@@ -158,18 +107,31 @@ pub(super) async fn audit_middleware(
     req: Request,
     next: Next,
 ) -> Response {
-    let method = req.method().as_str().to_string();
-    let path = req.uri().path().to_string();
-    let query = req.uri().query().unwrap_or("").to_string();
+    // Capture only cheap, zero-parse metadata before forwarding so the 200 OK
+    // hot path never clones the full HeaderMap or parses the query string.
+    let method = req.method().clone();
+    let uri = req.uri().clone();
     let peer = req
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0);
-    let headers = req.headers().clone();
-    let (key_src, presented) = presented_key_info(&headers, &query);
-    let host = request_host(&headers);
-    let ua = plain_header(&headers, "user-agent", 160);
-    let cmd = safe_cmd(&query);
+    let headers_ref = req.headers();
+    let header_key_count =
+        header_count(headers_ref, "x-api-key") + header_count(headers_ref, "x-relayarr-admin-key");
+    let first_key_hv = headers_ref
+        .get("x-api-key")
+        .or_else(|| headers_ref.get("x-relayarr-admin-key"))
+        .cloned();
+    let host_hv = headers_ref.get("host").cloned();
+    let ua_hv = headers_ref.get("user-agent").cloned();
+    let (xff_hv, xri_hv) = if trust_proxy_headers() {
+        (
+            headers_ref.get("x-forwarded-for").cloned(),
+            headers_ref.get("x-real-ip").cloned(),
+        )
+    } else {
+        (None, None)
+    };
 
     let resp = next.run(req).await;
     let status = resp.status().as_u16();
@@ -183,6 +145,76 @@ pub(super) async fn audit_middleware(
         return resp;
     };
 
+    let method = method.as_str().to_string();
+    let path = uri.path().to_string();
+    let query = uri.query().unwrap_or("");
+
+    let mut query_key_n = 0usize;
+    let mut query_key: Option<String> = None;
+    let mut cmd: Option<String> = None;
+    for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
+        if k == "apikey" && !v.trim().is_empty() {
+            query_key_n += 1;
+            if query_key.is_none() {
+                query_key = Some(v.into_owned());
+            }
+        } else if k == "cmd" && cmd.is_none() {
+            let candidate = v.into_owned();
+            if (1..=40).contains(&candidate.len())
+                && candidate
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                cmd = Some(candidate);
+            }
+        }
+    }
+
+    let header_key = first_key_hv
+        .as_ref()
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let key_src = match (
+        header_key_count > 0,
+        query_key_n > 0,
+        header_key_count + query_key_n > 1,
+    ) {
+        (_, _, true) => "both",
+        (true, false, false) => "header",
+        (false, true, false) => "query",
+        _ => "none",
+    }
+    .to_string();
+    let presented = header_key.or(query_key).unwrap_or_default();
+
+    let clean_hv = |hv: Option<&http::HeaderValue>, max: usize| -> Option<String> {
+        let raw = hv?.to_str().ok()?.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let clean: String = raw.chars().filter(|c| !c.is_control()).take(max).collect();
+        if clean.is_empty() { None } else { Some(clean) }
+    };
+    let host = clean_hv(host_hv.as_ref(), 120).filter(|h| !h.contains([' ', '@', '/', '\\']));
+    let ua = clean_hv(ua_hv.as_ref(), 160);
+    let forwarded = clean_hv(xff_hv.as_ref(), 200)
+        .or_else(|| clean_hv(xri_hv.as_ref(), 80))
+        .and_then(|raw| {
+            let first = raw.split(',').next()?.trim();
+            if first.is_empty() || first.len() > 64 {
+                return None;
+            }
+            if !first
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '[' | ']'))
+            {
+                return None;
+            }
+            Some(first.to_string())
+        });
+
     let matched = matched_caller(rt, &presented);
     let (caller, reason, ctx) = classify_blocked_call(&BlockedCall {
         status,
@@ -192,11 +224,6 @@ pub(super) async fn audit_middleware(
         matched,
     });
     let client = peer.map(|a| a.ip().to_string()).filter(|s| !s.is_empty());
-    let forwarded = if trust_proxy_headers() {
-        forwarded_client(&headers)
-    } else {
-        None
-    };
     let meta = AuditMeta {
         context: audit_context_json(ctx, client, forwarded, host, ua, cmd.clone()),
         ..AuditMeta::default()
@@ -233,7 +260,7 @@ pub(super) async fn audit_middleware(
 
     let should_notify = if kind == "denied" {
         should_notify_denied_in(
-            &rt.settings_store.actions_snapshot(),
+            &rt.settings_store.actions_arc(),
             &path,
             &method,
             cmd.as_deref().unwrap_or(""),

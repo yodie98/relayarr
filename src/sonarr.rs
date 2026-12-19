@@ -202,7 +202,7 @@ impl SonarrAdapter {
 
     fn is_action_allowed(&self, action_id: &str) -> bool {
         match &self.settings_store {
-            Some(store) => is_allowed_in(&store.actions_snapshot(), "sonarr", action_id),
+            Some(store) => is_allowed_in(&store.actions_arc(), "sonarr", action_id),
             None => true,
         }
     }
@@ -251,14 +251,14 @@ impl SonarrAdapter {
         }
     }
 
-    async fn backend(
+    async fn backend_raw(
         &self,
         method: reqwest::Method,
         route: &str,
         payload: Option<&Value>,
         params: Option<&HashMap<String, String>>,
         deadline: Instant,
-    ) -> Result<Value, SonarrErr> {
+    ) -> Result<(u16, Vec<u8>), SonarrErr> {
         let now = Instant::now();
         if method != reqwest::Method::GET && now >= deadline {
             return Err(SonarrErr::NotSent);
@@ -312,6 +312,20 @@ impl SonarrAdapter {
         let raw = read_capped_body(&mut resp, limit)
             .await
             .map_err(|_| SonarrErr::Rejected(503))?;
+        Ok((status, raw))
+    }
+
+    async fn backend(
+        &self,
+        method: reqwest::Method,
+        route: &str,
+        payload: Option<&Value>,
+        params: Option<&HashMap<String, String>>,
+        deadline: Instant,
+    ) -> Result<Value, SonarrErr> {
+        let (_, raw) = self
+            .backend_raw(method.clone(), route, payload, params, deadline)
+            .await?;
         if raw.is_empty() && method == reqwest::Method::DELETE {
             return Ok(json!({ "ok": true }));
         }
@@ -1382,10 +1396,14 @@ impl SonarrAdapter {
             req_cond(route != "episode" || params.contains_key("seriesId"), 400)?;
             req_cond(route != "series/lookup" || params.contains_key("term"), 400)?;
             req_cond(body_bytes.is_empty(), 400)?;
-            let res = self
-                .backend(reqwest::Method::GET, route, None, Some(&params), deadline)
+            let (status, raw) = self
+                .backend_raw(reqwest::Method::GET, route, None, Some(&params), deadline)
                 .await?;
-            return Ok(Json(res).into_response());
+            return Ok(Response::builder()
+                .status(status)
+                .header(http::header::CONTENT_TYPE, "application/json")
+                .body(axum::body::Body::from(raw))
+                .unwrap());
         }
 
         // Opt-in DELETE /series/{id}

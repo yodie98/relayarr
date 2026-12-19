@@ -5,7 +5,6 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use regex::Regex;
@@ -196,9 +195,48 @@ pub struct AuditQuery {
     pub offset: usize,
 }
 
+const AUDIT_QUEUE_CAP: usize = 512;
+
+struct AuditRow {
+    ts: f64,
+    kind: String,
+    route: String,
+    method: String,
+    caller: String,
+    key_fp: String,
+    reason: String,
+    status: i64,
+    title: Option<String>,
+    tmdb_id: Option<i64>,
+    tvdb_id: Option<i64>,
+    seasons: Option<String>,
+    rule_id: Option<String>,
+    rule_name: Option<String>,
+    profile_submitted: Option<String>,
+    profile_applied: Option<String>,
+    upgraded: Option<i64>,
+    context: Option<String>,
+}
+
+enum AuditMsg {
+    Record(Box<AuditRow>),
+    Flush(std::sync::mpsc::SyncSender<()>),
+}
+
 pub struct AuditLog {
     path: PathBuf,
-    poll_writes: AtomicUsize,
+    read_conn: std::sync::Mutex<Connection>,
+    tx: Option<std::sync::mpsc::SyncSender<AuditMsg>>,
+    writer: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for AuditLog {
+    fn drop(&mut self) {
+        self.tx.take();
+        if let Some(handle) = self.writer.take() {
+            let _ = handle.join();
+        }
+    }
 }
 
 impl AuditLog {
@@ -210,7 +248,11 @@ impl AuditLog {
         }
         let db = Self::connect(&path).map_err(|e| e.to_string())?;
         db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS audit (
+            "PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
+            PRAGMA temp_store = MEMORY;
+            PRAGMA cache_size = -2000;
+            CREATE TABLE IF NOT EXISTS audit (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 ts REAL NOT NULL,
                 kind TEXT NOT NULL,
@@ -270,9 +312,19 @@ impl AuditLog {
             [now_secs() - POLL_RETENTION_SECONDS],
         );
         let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+
+        let read_conn = Self::connect(&path).map_err(|e| e.to_string())?;
+        let (tx, rx) = std::sync::mpsc::sync_channel::<AuditMsg>(AUDIT_QUEUE_CAP);
+        let writer = std::thread::Builder::new()
+            .name("relayarr-audit-writer".to_string())
+            .spawn(move || Self::writer_loop(db, rx))
+            .map_err(|e| e.to_string())?;
+
         Ok(Self {
             path,
-            poll_writes: AtomicUsize::new(0),
+            read_conn: std::sync::Mutex::new(read_conn),
+            tx: Some(tx),
+            writer: Some(writer),
         })
     }
 
@@ -283,7 +335,70 @@ impl AuditLog {
     fn connect(path: &Path) -> rusqlite::Result<Connection> {
         let db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(5))?;
+        let _ = db.execute_batch(
+            "PRAGMA synchronous = NORMAL;
+            PRAGMA temp_store = MEMORY;
+            PRAGMA cache_size = -2000;",
+        );
         Ok(db)
+    }
+
+    fn writer_loop(db: Connection, rx: std::sync::mpsc::Receiver<AuditMsg>) {
+        let mut poll_writes: usize = 0;
+        while let Ok(msg) = rx.recv() {
+            match msg {
+                AuditMsg::Record(row) => {
+                    let _ = db.execute(
+                        "INSERT INTO audit(ts,kind,route,method,caller,key_fp,reason,status,title,tmdb_id,tvdb_id,seasons,\
+                         rule_id,rule_name,profile_submitted,profile_applied,upgraded,context) \
+                         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+                        rusqlite::params![
+                            row.ts,
+                            row.kind,
+                            row.route,
+                            row.method,
+                            row.caller,
+                            row.key_fp,
+                            row.reason,
+                            row.status,
+                            row.title,
+                            row.tmdb_id,
+                            row.tvdb_id,
+                            row.seasons,
+                            row.rule_id,
+                            row.rule_name,
+                            row.profile_submitted,
+                            row.profile_applied,
+                            row.upgraded,
+                            row.context,
+                        ],
+                    );
+                    if row.kind == "poll" {
+                        poll_writes += 1;
+                        if poll_writes >= 100 {
+                            poll_writes = 0;
+                            let _ = db.execute(
+                                "DELETE FROM audit WHERE kind='poll' AND ts < ?1",
+                                [now_secs() - POLL_RETENTION_SECONDS],
+                            );
+                        }
+                    }
+                }
+                AuditMsg::Flush(ack) => {
+                    let _ = ack.send(());
+                }
+            }
+        }
+    }
+
+    /// Wait until all previously queued audit writes have been committed to SQLite.
+    pub fn flush(&self) {
+        if let Some(ref tx) = self.tx {
+            let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(1);
+            if tx.send(AuditMsg::Flush(ack_tx)).is_ok() {
+                let _ = ack_rx.recv();
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -337,49 +452,36 @@ impl AuditLog {
             }
         });
         let upgraded_int: Option<i64> = meta.upgraded.map(|b| if b { 1 } else { 0 });
-
-        let Ok(db) = Self::connect(&self.path) else {
-            return;
-        };
         let trunc = |s: &str, lim: usize| -> String { s.chars().take(lim).collect() };
-        let _ = db.execute(
-            "INSERT INTO audit(ts,kind,route,method,caller,key_fp,reason,status,title,tmdb_id,tvdb_id,seasons,\
-             rule_id,rule_name,profile_submitted,profile_applied,upgraded,context) \
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
-            rusqlite::params![
-                now_secs(),
-                trunc(effective_kind, 32),
-                trunc(route, 200),
-                trunc(method, 10),
-                trunc(caller, 32),
-                fingerprint(presented_key),
-                trunc(&plain, 200),
-                status as i64,
-                clean_str(meta.title, 200),
-                pos_int(meta.tmdb_id),
-                pos_int(meta.tvdb_id),
-                seasons_str,
-                clean_str(meta.rule_id, 64),
-                clean_str(meta.rule_name, 120),
-                clean_str(meta.profile_submitted, 120),
-                clean_str(meta.profile_applied, 120),
-                upgraded_int,
-                clean_str(meta.context, 500),
-            ],
-        );
-        if effective_kind == "poll" {
-            let count = self.poll_writes.fetch_add(1, Ordering::Relaxed) + 1;
-            if count >= 100 {
-                self.poll_writes.store(0, Ordering::Relaxed);
-                let _ = db.execute(
-                    "DELETE FROM audit WHERE kind='poll' AND ts < ?1",
-                    [now_secs() - POLL_RETENTION_SECONDS],
-                );
-            }
+
+        let row = Box::new(AuditRow {
+            ts: now_secs(),
+            kind: trunc(effective_kind, 32),
+            route: trunc(route, 200),
+            method: trunc(method, 10),
+            caller: trunc(caller, 32),
+            key_fp: fingerprint(presented_key),
+            reason: trunc(&plain, 200),
+            status: status as i64,
+            title: clean_str(meta.title, 200),
+            tmdb_id: pos_int(meta.tmdb_id),
+            tvdb_id: pos_int(meta.tvdb_id),
+            seasons: seasons_str,
+            rule_id: clean_str(meta.rule_id, 64),
+            rule_name: clean_str(meta.rule_name, 120),
+            profile_submitted: clean_str(meta.profile_submitted, 120),
+            profile_applied: clean_str(meta.profile_applied, 120),
+            upgraded: upgraded_int,
+            context: clean_str(meta.context, 500),
+        });
+
+        if let Some(ref tx) = self.tx {
+            let _ = tx.try_send(AuditMsg::Record(row));
         }
     }
 
     pub fn query(&self, q: &AuditQuery) -> Vec<Value> {
+        self.flush();
         let limit = q.limit.clamp(1, 500) as i64;
         let offset =
             i64::try_from(q.offset.min(MAX_AUDIT_OFFSET)).unwrap_or(MAX_AUDIT_OFFSET as i64);
@@ -455,9 +557,7 @@ impl AuditLog {
         params.push(SqlValue::Integer(limit));
         params.push(SqlValue::Integer(offset));
 
-        let Ok(db) = Self::connect(&self.path) else {
-            return Vec::new();
-        };
+        let db = self.read_conn.lock().unwrap();
         let sql = format!(
             "SELECT ts,kind,route,method,caller,key_fp,reason,status,title,tmdb_id,tvdb_id,seasons,\
              rule_id,rule_name,profile_submitted,profile_applied,upgraded,context FROM audit{where_sql} \
@@ -510,10 +610,9 @@ impl AuditLog {
     }
 
     pub fn counts(&self) -> Map<String, Value> {
+        self.flush();
         let mut out = Map::new();
-        let Ok(db) = Self::connect(&self.path) else {
-            return out;
-        };
+        let db = self.read_conn.lock().unwrap();
         if let Ok(mut stmt) = db.prepare("SELECT kind, count(*) FROM audit GROUP BY kind") {
             if let Ok(rows) =
                 stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
@@ -527,10 +626,9 @@ impl AuditLog {
     }
 
     pub fn rule_stats(&self) -> Value {
+        self.flush();
         let mut out: HashMap<String, Value> = HashMap::new();
-        let Ok(db) = Self::connect(&self.path) else {
-            return Value::Object(Map::new());
-        };
+        let db = self.read_conn.lock().unwrap();
         if let Ok(mut stmt) = db.prepare(
             "SELECT rule_id, rule_name, count(*), max(ts) FROM audit \
              WHERE kind='success' AND (rule_id IS NOT NULL OR rule_name IS NOT NULL) \
@@ -566,11 +664,10 @@ impl AuditLog {
     }
 
     pub fn summary(&self, days: i64) -> Value {
+        self.flush();
         let d = days.max(1);
         let since = now_secs() - (d as f64) * 86400.0;
-        let Ok(db) = Self::connect(&self.path) else {
-            return json!({"days": days, "total": 0, "upgraded": 0, "kept": 0, "blocked": 0});
-        };
+        let db = self.read_conn.lock().unwrap();
         let (total, upgraded, kept) = db
             .query_row(
                 "SELECT count(*), \
@@ -601,5 +698,45 @@ impl AuditLog {
             "kept": kept,
             "blocked": blocked,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audit_wal_mode_and_async_writer_flush_linearizable() {
+        let dir = tempfile::tempdir().unwrap();
+        let audit = AuditLog::open(dir.path().join("audit.db")).unwrap();
+
+        let mode: String = audit
+            .read_conn
+            .lock()
+            .unwrap()
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode.to_ascii_lowercase(), "wal");
+
+        for i in 0..20 {
+            audit.record(
+                "denied",
+                "movie",
+                "DELETE",
+                "radarr",
+                "k",
+                &format!("blocked-{i}"),
+                403,
+                AuditMeta::default(),
+            );
+        }
+        let counts = audit.counts();
+        assert_eq!(counts.get("denied").and_then(|v| v.as_i64()), Some(20));
+        let rows = audit.query(&AuditQuery {
+            kind: Some("denied".into()),
+            limit: 25,
+            ..Default::default()
+        });
+        assert_eq!(rows.len(), 20);
     }
 }

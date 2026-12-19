@@ -163,7 +163,7 @@ impl RadarrAdapter {
 
     fn is_action_allowed(&self, action_id: &str) -> bool {
         match &self.settings_store {
-            Some(store) => is_allowed_in(&store.actions_snapshot(), "radarr", action_id),
+            Some(store) => is_allowed_in(&store.actions_arc(), "radarr", action_id),
             None => true,
         }
     }
@@ -428,7 +428,6 @@ impl RadarrAdapter {
         };
 
         // Command validation
-        let mut refresh_only = false;
         let mut submitted_profile: Option<i64> = None;
 
         if route == "command" {
@@ -439,7 +438,9 @@ impl RadarrAdapter {
                 if !self.is_action_allowed("refresh_downloads") {
                     return json_err(StatusCode::FORBIDDEN, "Request rejected");
                 }
-                refresh_only = true;
+                return self
+                    .handle_refresh_monitored_downloads(&body_val, &presented_key)
+                    .await;
             } else if body_obj.len() == 2
                 && body_obj.get("name").and_then(|v| v.as_str()) == Some("MoviesSearch")
                 && body_obj
@@ -588,161 +589,9 @@ impl RadarrAdapter {
             }
         }
 
-        // Pre-mutation upstream readback / lookup checks (matches radarr_security.py)
+        // Pre-mutation lookup for POST /movie (reused for rule evaluation under lock)
         let mut work_body = body_val;
-        let mut approved_tag_additions: Vec<i64> = Vec::new();
-        let mut expected_target: Option<Value> = None;
-
-        if method == Method::PUT
-            || (route == "command"
-                && work_body.get("name").and_then(|v| v.as_str()) == Some("MoviesSearch"))
-        {
-            let Some(target) = (if method == Method::PUT {
-                as_pos_i64(work_body.get("id"))
-            } else {
-                as_pos_i64(work_body["movieIds"].get(0))
-            }) else {
-                return json_err(StatusCode::BAD_REQUEST, "Request rejected");
-            };
-            let Ok(resp) = self
-                .upstream_request(reqwest::Method::GET, &format!("movie/{target}"))
-                .send()
-                .await
-            else {
-                return json_err(StatusCode::SERVICE_UNAVAILABLE, "Request rejected");
-            };
-            if resp.status().as_u16() != 200 {
-                return json_err(StatusCode::SERVICE_UNAVAILABLE, "Request rejected");
-            }
-            let Ok(trusted) = resp.json::<Value>().await else {
-                return json_err(StatusCode::SERVICE_UNAVAILABLE, "Request rejected");
-            };
-            let Some(tobj) = trusted.as_object() else {
-                return json_err(StatusCode::CONFLICT, "Request rejected");
-            };
-            let Some(t_tmdb) = as_pos_i64(tobj.get("tmdbId")) else {
-                return json_err(StatusCode::CONFLICT, "Request rejected");
-            };
-            if as_pos_i64(tobj.get("id")) != Some(target) {
-                return json_err(StatusCode::CONFLICT, "Request rejected");
-            }
-            if tobj.get("hasFile").and_then(|v| v.as_bool()) == Some(true)
-                || as_pos_i64(tobj.get("movieFileId")).is_some()
-                || tobj
-                    .get("movieFile")
-                    .is_some_and(|v| !v.is_null() && v != &Value::Bool(false))
-            {
-                return json_err(StatusCode::CONFLICT, "Request rejected");
-            }
-            let path_s = tobj.get("path").and_then(|v| v.as_str()).unwrap_or("");
-            let root_folder = tobj
-                .get("rootFolderPath")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .unwrap_or_else(|| parent_posix(path_s));
-            if !self
-                .cfg
-                .allowed_root_folders
-                .iter()
-                .any(|r| r == &root_folder)
-            {
-                return json_err(StatusCode::CONFLICT, "Request rejected");
-            }
-            expected_target = Some(json!({
-                "id": target,
-                "tmdbId": t_tmdb,
-                "path": tobj.get("path").cloned().unwrap_or(Value::Null),
-                "rootFolderPath": root_folder,
-                "title": tobj.get("title").and_then(|v| v.as_str()),
-            }));
-            if method == Method::PUT {
-                let Some(bobj) = work_body.as_object() else {
-                    return json_err(StatusCode::BAD_REQUEST, "Request rejected");
-                };
-                if as_pos_i64(bobj.get("tmdbId")) != Some(t_tmdb)
-                    || bobj.get("rootFolderPath").and_then(|v| v.as_str())
-                        != Some(root_folder.as_str())
-                {
-                    return json_err(StatusCode::CONFLICT, "Request rejected");
-                }
-                const MUTABLE: &[&str] = &[
-                    "qualityProfileId",
-                    "profileId",
-                    "monitored",
-                    "minimumAvailability",
-                    "tags",
-                    "addOptions",
-                    "rootFolderPath",
-                ];
-                for (k, v) in bobj {
-                    if MUTABLE.contains(&k.as_str()) {
-                        continue;
-                    }
-                    if k == "titleSlug" && v.as_str() == Some(&t_tmdb.to_string()) {
-                        continue;
-                    }
-                    let Some(tv) = tobj.get(k) else {
-                        return json_err(StatusCode::CONFLICT, "Request rejected");
-                    };
-                    if canonical_json(v) != canonical_json(tv) {
-                        return json_err(StatusCode::CONFLICT, "Request rejected");
-                    }
-                }
-                let Some(old_tags_arr) = tobj.get("tags").and_then(|v| v.as_array()) else {
-                    return json_err(StatusCode::SERVICE_UNAVAILABLE, "Request rejected");
-                };
-                let mut old_tags: Vec<i64> = Vec::new();
-                for t in old_tags_arr {
-                    let Some(ti) = as_pos_i64(Some(t)) else {
-                        return json_err(StatusCode::SERVICE_UNAVAILABLE, "Request rejected");
-                    };
-                    old_tags.push(ti);
-                }
-                let req_tags: Vec<i64> = bobj
-                    .get("tags")
-                    .and_then(|v| v.as_array())
-                    .map(|a| a.iter().filter_map(|x| as_pos_i64(Some(x))).collect())
-                    .unwrap_or_default();
-                if !self.cfg.allowed_tag_ids.is_empty() {
-                    for t in &req_tags {
-                        if !old_tags.contains(t) && !self.cfg.allowed_tag_ids.contains(t) {
-                            return json_err(StatusCode::CONFLICT, "Request rejected");
-                        }
-                    }
-                }
-                approved_tag_additions = req_tags
-                    .iter()
-                    .copied()
-                    .filter(|t| {
-                        !old_tags.contains(t)
-                            && (self.cfg.allowed_tag_ids.is_empty()
-                                || self.cfg.allowed_tag_ids.contains(t))
-                    })
-                    .collect();
-                let mut merged = trusted.clone();
-                let mut combined_tags = old_tags.clone();
-                for t in &req_tags {
-                    if !combined_tags.contains(t) {
-                        combined_tags.push(*t);
-                    }
-                }
-                let min_a = bobj
-                    .get("minimumAvailability")
-                    .cloned()
-                    .unwrap_or_else(|| Value::String(self.cfg.minimum_availability.clone()));
-                if let Some(m) = merged.as_object_mut() {
-                    m.insert("monitored".into(), Value::Bool(true));
-                    m.insert("minimumAvailability".into(), min_a);
-                    m.insert(
-                        "tags".into(),
-                        Value::Array(combined_tags.into_iter().map(|t| json!(t)).collect()),
-                    );
-                    m.insert("addOptions".into(), bobj["addOptions"].clone());
-                }
-                work_body = merged;
-            }
-        }
+        let mut lookup_row: Option<Value> = None;
 
         if method == Method::POST && route == "movie" {
             let Some(tmdb_id) = as_pos_i64(work_body.get("tmdbId")) else {
@@ -818,9 +667,10 @@ impl RadarrAdapter {
                     m.insert("images".into(), imgs.clone());
                 }
             }
+            lookup_row = Some(rows[0].clone());
         }
 
-        // 5. Execute mutation under lock + deadline (matches relay.py)
+        // 5. Execute mutation under lock + deadline
         let deadline = Instant::now() + Duration::from_secs_f64(self.cfg.request_timeout);
         let fut = async {
             let _guard = self.mutation_lock.lock().await;
@@ -828,14 +678,79 @@ impl RadarrAdapter {
                 m_str,
                 route,
                 work_body,
-                refresh_only,
                 submitted_profile,
-                approved_tag_additions,
-                expected_target,
+                lookup_row,
                 &presented_key,
                 deadline,
             )
             .await
+        };
+        match tokio::time::timeout(
+            Duration::from_secs_f64(self.cfg.request_timeout.max(0.1)),
+            fut,
+        )
+        .await
+        {
+            Ok(resp) => resp,
+            Err(_) => json_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Handoff failed or outcome uncertain; no automatic retry",
+            ),
+        }
+    }
+
+    async fn handle_refresh_monitored_downloads(
+        &self,
+        body: &Value,
+        presented_key: &str,
+    ) -> Response {
+        let fut = async {
+            let Ok(mut upstream) = self
+                .upstream_request(reqwest::Method::POST, "command")
+                .json(body)
+                .send()
+                .await
+            else {
+                return json_err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Handoff failed or outcome uncertain; no automatic retry",
+                );
+            };
+            let status_code = upstream.status().as_u16();
+            if !(200..300).contains(&status_code) {
+                return json_err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Upstream rejected handoff or is unavailable",
+                );
+            }
+            let raw = match read_capped_body(&mut upstream, 4 * 1024 * 1024).await {
+                Ok(bytes) => bytes,
+                Err(BodyReadError::TooLarge) => {
+                    return json_err(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Upstream response too large",
+                    );
+                }
+                Err(BodyReadError::Stream) => {
+                    return json_err(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Handoff failed or outcome uncertain; no automatic retry",
+                    );
+                }
+            };
+            self.record_success(
+                "command",
+                "POST",
+                "cmd:RefreshMonitoredDownloads",
+                presented_key,
+                status_code,
+                AuditMeta::default(),
+            );
+            Response::builder()
+                .status(status_code)
+                .header(http::header::CONTENT_TYPE, "application/json")
+                .body(axum::body::Body::from(raw))
+                .unwrap()
         };
         match tokio::time::timeout(
             Duration::from_secs_f64(self.cfg.request_timeout.max(0.1)),
@@ -974,25 +889,28 @@ impl RadarrAdapter {
         method: &str,
         route: &str,
         mut body: Value,
-        refresh_only: bool,
         submitted_profile: Option<i64>,
-        approved_tag_additions: Vec<i64>,
-        expected_target: Option<Value>,
+        lookup_row: Option<Value>,
         presented_key: &str,
         deadline: Instant,
     ) -> Response {
         let mut movie: Option<Value> = None;
-        let mut tmdb_id: i64 = 0;
-        let mut target_profile: i64 = 0;
+        let mut expected_target: Option<Value> = None;
+        let tmdb_id: i64;
+        let target_profile: i64;
         let mut decision_meta = AuditMeta::default();
 
-        if !refresh_only {
-            if route == "command" {
-                let Some(mid) = as_pos_i64(body["movieIds"].get(0)) else {
+        {
+            if route == "command" || method == "PUT" {
+                let Some(target) = (if method == "PUT" {
+                    as_pos_i64(body.get("id"))
+                } else {
+                    as_pos_i64(body["movieIds"].get(0))
+                }) else {
                     return json_err(StatusCode::BAD_REQUEST, "Request rejected");
                 };
                 let Ok(resp) = self
-                    .upstream_request(reqwest::Method::GET, &format!("movie/{mid}"))
+                    .upstream_request(reqwest::Method::GET, &format!("movie/{target}"))
                     .send()
                     .await
                 else {
@@ -1013,68 +931,31 @@ impl RadarrAdapter {
                         "Movie identity unavailable",
                     );
                 };
-                let Some(tid) = as_pos_i64(mval.get("tmdbId")) else {
+                let Some(tobj) = mval.as_object() else {
+                    return json_err(StatusCode::CONFLICT, "Request rejected");
+                };
+                let Some(t_tmdb) = as_pos_i64(tobj.get("tmdbId")) else {
+                    return json_err(StatusCode::CONFLICT, "Request rejected");
+                };
+                if as_pos_i64(tobj.get("id")) != Some(target) {
+                    return json_err(StatusCode::CONFLICT, "Request rejected");
+                }
+                if tobj.get("hasFile").and_then(|v| v.as_bool()) == Some(true)
+                    || as_pos_i64(tobj.get("movieFileId")).is_some()
+                    || tobj
+                        .get("movieFile")
+                        .is_some_and(|v| !v.is_null() && v != &Value::Bool(false))
+                {
                     return json_err(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "Movie identity unavailable",
+                        StatusCode::CONFLICT,
+                        "Movie already has a file; no changes made",
                     );
-                };
-                tmdb_id = tid;
-                movie = Some(mval);
-            } else {
-                let Some(tid) = as_pos_i64(body.get("tmdbId")) else {
-                    return json_err(StatusCode::BAD_REQUEST, "Request rejected");
-                };
-                tmdb_id = tid;
-                if method == "PUT" {
-                    let Some(mid) = as_pos_i64(body.get("id")) else {
-                        return json_err(StatusCode::BAD_REQUEST, "Request rejected");
-                    };
-                    let Ok(resp) = self
-                        .upstream_request(reqwest::Method::GET, &format!("movie/{mid}"))
-                        .send()
-                        .await
-                    else {
-                        return json_err(StatusCode::CONFLICT, "Existing movie identity mismatch");
-                    };
-                    if resp.status().as_u16() != 200 {
-                        return json_err(StatusCode::CONFLICT, "Existing movie identity mismatch");
-                    }
-                    let Ok(mval) = resp.json::<Value>().await else {
-                        return json_err(StatusCode::CONFLICT, "Existing movie identity mismatch");
-                    };
-                    if as_pos_i64(mval.get("tmdbId")) != Some(tmdb_id) {
-                        return json_err(StatusCode::CONFLICT, "Existing movie identity mismatch");
-                    }
-                    if let Some(bpath) = body.get("path") {
-                        if Some(bpath) != mval.get("path") {
-                            return json_err(
-                                StatusCode::CONFLICT,
-                                "Existing movie path changes are forbidden",
-                            );
-                        }
-                    }
-                    movie = Some(mval);
                 }
-            }
-
-            // Fresh readback checks for PUT and MoviesSearch
-            if route == "command" || method == "PUT" {
-                let (Some(mval), Some(exp)) = (&movie, &expected_target) else {
-                    return json_err(StatusCode::CONFLICT, "Fresh movie identity mismatch");
-                };
-                if as_pos_i64(mval.get("id")) != as_pos_i64(exp.get("id"))
-                    || as_pos_i64(mval.get("tmdbId")) != as_pos_i64(exp.get("tmdbId"))
-                {
-                    return json_err(StatusCode::CONFLICT, "Fresh movie identity mismatch");
-                }
-                let path_s = mval.get("path").and_then(|v| v.as_str()).unwrap_or("");
-                if !is_valid_canonical_posix_root(path_s)
-                    || Some(path_s) != exp.get("path").and_then(|v| v.as_str())
-                {
+                let path_s = tobj.get("path").and_then(|v| v.as_str()).unwrap_or("");
+                if !is_valid_canonical_posix_root(path_s) {
                     return json_err(StatusCode::CONFLICT, "Fresh movie path mismatch");
                 }
-                let root_folder = mval
+                let root_folder = tobj
                     .get("rootFolderPath")
                     .and_then(|v| v.as_str())
                     .filter(|s| !s.is_empty())
@@ -1085,39 +966,80 @@ impl RadarrAdapter {
                     .allowed_root_folders
                     .iter()
                     .any(|r| r == &root_folder)
-                    || Some(root_folder.as_str())
-                        != exp.get("rootFolderPath").and_then(|v| v.as_str())
                     || parent_posix(path_s) != root_folder
                 {
                     return json_err(StatusCode::CONFLICT, "Fresh movie root mismatch");
                 }
-                if mval.get("hasFile").and_then(|v| v.as_bool()) == Some(true)
-                    || as_pos_i64(mval.get("movieFileId")).is_some()
-                    || mval
-                        .get("movieFile")
-                        .is_some_and(|v| !v.is_null() && v != &Value::Bool(false))
-                {
-                    return json_err(
-                        StatusCode::CONFLICT,
-                        "Movie already has a file; no changes made",
-                    );
-                }
+                expected_target = Some(json!({
+                    "id": target,
+                    "tmdbId": t_tmdb,
+                    "path": tobj.get("path").cloned().unwrap_or(Value::Null),
+                    "rootFolderPath": root_folder,
+                    "title": tobj.get("title").and_then(|v| v.as_str()),
+                }));
                 if method == "PUT" {
-                    let mut fresh_tags: Vec<i64> = mval
+                    let Some(bobj) = body.as_object() else {
+                        return json_err(StatusCode::BAD_REQUEST, "Request rejected");
+                    };
+                    if as_pos_i64(bobj.get("tmdbId")) != Some(t_tmdb)
+                        || bobj.get("rootFolderPath").and_then(|v| v.as_str())
+                            != Some(root_folder.as_str())
+                    {
+                        return json_err(StatusCode::CONFLICT, "Request rejected");
+                    }
+                    const MUTABLE: &[&str] = &[
+                        "qualityProfileId",
+                        "profileId",
+                        "monitored",
+                        "minimumAvailability",
+                        "tags",
+                        "addOptions",
+                        "rootFolderPath",
+                    ];
+                    for (k, v) in bobj {
+                        if MUTABLE.contains(&k.as_str()) {
+                            continue;
+                        }
+                        if k == "titleSlug" && v.as_str() == Some(&t_tmdb.to_string()) {
+                            continue;
+                        }
+                        let Some(tv) = tobj.get(k) else {
+                            return json_err(StatusCode::CONFLICT, "Request rejected");
+                        };
+                        if canonical_json(v) != canonical_json(tv) {
+                            return json_err(StatusCode::CONFLICT, "Request rejected");
+                        }
+                    }
+                    let Some(old_tags_arr) = tobj.get("tags").and_then(|v| v.as_array()) else {
+                        return json_err(StatusCode::SERVICE_UNAVAILABLE, "Request rejected");
+                    };
+                    let mut old_tags: Vec<i64> = Vec::new();
+                    for t in old_tags_arr {
+                        let Some(ti) = as_pos_i64(Some(t)) else {
+                            return json_err(StatusCode::SERVICE_UNAVAILABLE, "Request rejected");
+                        };
+                        old_tags.push(ti);
+                    }
+                    let req_tags: Vec<i64> = bobj
                         .get("tags")
                         .and_then(|v| v.as_array())
                         .map(|a| a.iter().filter_map(|x| as_pos_i64(Some(x))).collect())
                         .unwrap_or_default();
-                    for t in &approved_tag_additions {
-                        if (self.cfg.allowed_tag_ids.is_empty()
-                            || self.cfg.allowed_tag_ids.contains(t))
-                            && !fresh_tags.contains(t)
-                        {
-                            fresh_tags.push(*t);
+                    if !self.cfg.allowed_tag_ids.is_empty() {
+                        for t in &req_tags {
+                            if !old_tags.contains(t) && !self.cfg.allowed_tag_ids.contains(t) {
+                                return json_err(StatusCode::CONFLICT, "Request rejected");
+                            }
                         }
                     }
-                    let add_opts = body["addOptions"].clone();
-                    let min_avail = body
+                    let mut combined_tags = old_tags;
+                    for t in &req_tags {
+                        if !combined_tags.contains(t) {
+                            combined_tags.push(*t);
+                        }
+                    }
+                    let add_opts = bobj["addOptions"].clone();
+                    let min_avail = bobj
                         .get("minimumAvailability")
                         .cloned()
                         .unwrap_or_else(|| Value::String(self.cfg.minimum_availability.clone()));
@@ -1127,12 +1049,19 @@ impl RadarrAdapter {
                         obj.insert("minimumAvailability".into(), min_avail);
                         obj.insert(
                             "tags".into(),
-                            Value::Array(fresh_tags.into_iter().map(|t| json!(t)).collect()),
+                            Value::Array(combined_tags.into_iter().map(|t| json!(t)).collect()),
                         );
                         obj.insert("addOptions".into(), add_opts);
                     }
                     body = rebuilt;
                 }
+                tmdb_id = t_tmdb;
+                movie = Some(mval);
+            } else {
+                let Some(tid) = as_pos_i64(body.get("tmdbId")) else {
+                    return json_err(StatusCode::BAD_REQUEST, "Request rejected");
+                };
+                tmdb_id = tid;
             }
 
             if let Err(JournalError::OutcomeUnknown) =
@@ -1144,7 +1073,15 @@ impl RadarrAdapter {
                 );
             }
 
-            let Ok(decision) = self.classifier.classify(tmdb_id).await else {
+            let Ok(decision) = self
+                .classifier
+                .classify_with_client_and_lookup(
+                    tmdb_id,
+                    Some(&self.http_client),
+                    lookup_row.as_ref(),
+                )
+                .await
+            else {
                 return json_err(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "Rule evaluation unavailable; acquisition not forwarded",
@@ -1335,8 +1272,8 @@ impl RadarrAdapter {
             );
         }
 
-        let mut operation_key: Option<String> = None;
-        if !refresh_only {
+        let operation_key: Option<String>;
+        {
             let key_input = canonical_json(&json!([method, route, &body]));
             let op_key = hex::encode(Sha256::digest(key_input.as_bytes()));
             match self.journal.begin(&op_key, &format!("tmdb:{tmdb_id}")) {
