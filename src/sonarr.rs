@@ -1307,8 +1307,8 @@ impl SonarrAdapter {
             .map(|(k, v)| (k.into_owned(), v.into_owned()))
             .collect();
 
-        let presented_key = extract_single_caller_key(&headers, &pairs)
-            .map_err(|_| SonarrErr::Rejected(401))?;
+        let presented_key =
+            extract_single_caller_key(&headers, &pairs).map_err(|_| SonarrErr::Rejected(401))?;
         req_cond(
             verify_caller_key(
                 &presented_key,

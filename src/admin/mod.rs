@@ -767,7 +767,14 @@ async fn data_plane_guard_middleware(
 
     if state.data_auth_limiter.is_limited(peer, req.headers()) {
         if let Some(svc) = service {
-            log_proxy_call(svc, req.method(), req.uri(), StatusCode::TOO_MANY_REQUESTS, 0, false);
+            log_proxy_call(
+                svc,
+                req.method(),
+                req.uri(),
+                StatusCode::TOO_MANY_REQUESTS,
+                0,
+                false,
+            );
         }
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -804,7 +811,14 @@ async fn data_plane_guard_middleware(
                 .is_ok_and(|k| verify_caller_key(&k, primary, shared));
             if !authed {
                 state.data_auth_limiter.record_failure(peer, req.headers());
-                log_proxy_call(svc, req.method(), req.uri(), StatusCode::UNAUTHORIZED, 0, false);
+                log_proxy_call(
+                    svc,
+                    req.method(),
+                    req.uri(),
+                    StatusCode::UNAUTHORIZED,
+                    0,
+                    false,
+                );
                 return json_err(StatusCode::UNAUTHORIZED, "Unauthorized");
             }
         }
@@ -818,7 +832,14 @@ async fn data_plane_guard_middleware(
                 .and_then(|s| s.trim().parse::<u64>().ok())
                 .is_some_and(|n| n > 0);
             if has_body {
-                log_proxy_call(svc, req.method(), req.uri(), StatusCode::BAD_REQUEST, 0, false);
+                log_proxy_call(
+                    svc,
+                    req.method(),
+                    req.uri(),
+                    StatusCode::BAD_REQUEST,
+                    0,
+                    false,
+                );
                 return json_err(StatusCode::BAD_REQUEST, "Request rejected");
             }
         }
