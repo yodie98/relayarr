@@ -3,6 +3,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -28,6 +29,7 @@ pub enum JournalError {
 
 pub struct Journal {
     path: PathBuf,
+    conn: Mutex<Connection>,
 }
 
 impl Journal {
@@ -46,7 +48,11 @@ impl Journal {
         }
         let db = Self::connect(&path)?;
         db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS operations (
+            "PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
+            PRAGMA temp_store = MEMORY;
+            PRAGMA cache_size = -2000;
+            CREATE TABLE IF NOT EXISTS operations (
                 key TEXT PRIMARY KEY,
                 subject TEXT NOT NULL,
                 state TEXT NOT NULL,
@@ -58,7 +64,10 @@ impl Journal {
         )
         .map_err(|e| JournalError::Other(e.to_string()))?;
         let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-        Ok(Self { path })
+        Ok(Self {
+            path,
+            conn: Mutex::new(db),
+        })
     }
 
     pub fn path(&self) -> &Path {
@@ -73,7 +82,7 @@ impl Journal {
     }
 
     pub fn check_subject(&self, subject: &str) -> Result<(), JournalError> {
-        let db = Self::connect(&self.path)?;
+        let db = self.conn.lock().unwrap();
         let exists: Option<i64> = db
             .query_row(
                 "SELECT 1 FROM operations WHERE subject=?1 AND state='started'",
@@ -97,7 +106,7 @@ impl Journal {
         if let Some(sid) = series_id {
             prefixes.push(format!("sonarr:{sid}:"));
         }
-        let db = Self::connect(&self.path)?;
+        let db = self.conn.lock().unwrap();
 
         for prefix in prefixes {
             let started: Option<i64> = db
@@ -116,7 +125,7 @@ impl Journal {
     }
 
     pub fn begin(&self, key: &str, subject: &str) -> Result<Option<(u16, Value)>, JournalError> {
-        let mut db = Self::connect(&self.path)?;
+        let mut db = self.conn.lock().unwrap();
         let tx = db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| JournalError::Other(e.to_string()))?;
@@ -169,7 +178,7 @@ impl Journal {
     }
 
     pub fn complete(&self, key: &str, code: u16, payload: &Value) -> Result<(), JournalError> {
-        let db = Self::connect(&self.path)?;
+        let db = self.conn.lock().unwrap();
         let body =
             serde_json::to_string(payload).map_err(|e| JournalError::Other(e.to_string()))?;
         db.execute(
@@ -181,7 +190,7 @@ impl Journal {
     }
 
     pub fn reject(&self, key: &str, code: u16, payload: &Value) -> Result<(), JournalError> {
-        let db = Self::connect(&self.path)?;
+        let db = self.conn.lock().unwrap();
         let body =
             serde_json::to_string(payload).map_err(|e| JournalError::Other(e.to_string()))?;
         db.execute(
@@ -194,7 +203,7 @@ impl Journal {
 
     /// Remove a `started` row when the mutation is known not to have reached the upstream.
     pub fn abandon(&self, key: &str) -> Result<(), JournalError> {
-        let db = Self::connect(&self.path)?;
+        let db = self.conn.lock().unwrap();
         db.execute(
             "DELETE FROM operations WHERE key=?1 AND state='started'",
             params![key],
@@ -204,7 +213,7 @@ impl Journal {
     }
 
     pub fn list_started(&self) -> Result<Vec<StartedOperation>, JournalError> {
-        let db = Self::connect(&self.path)?;
+        let db = self.conn.lock().unwrap();
         let mut stmt = db
             .prepare("SELECT key, subject, created FROM operations WHERE state='started' ORDER BY created ASC")
             .map_err(|e| JournalError::Other(e.to_string()))?;
@@ -225,7 +234,7 @@ impl Journal {
     }
 
     pub fn clear_started(&self, key: &str) -> Result<Option<String>, JournalError> {
-        let mut db = Self::connect(&self.path)?;
+        let mut db = self.conn.lock().unwrap();
         let tx = db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| JournalError::Other(e.to_string()))?;

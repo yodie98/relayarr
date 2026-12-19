@@ -184,10 +184,25 @@ pub struct MetadataClassifier {
 
 impl MetadataClassifier {
     pub async fn fetch_metadata(&self, tmdb_id: i64) -> Result<Value, String> {
+        self.fetch_metadata_with_client(tmdb_id, None).await
+    }
+
+    pub async fn fetch_metadata_with_client(
+        &self,
+        tmdb_id: i64,
+        existing_client: Option<&Client>,
+    ) -> Result<Value, String> {
         if tmdb_id <= 0 {
             return Err("tmdb id required".to_string());
         }
-        let client = build_service_http_client(&self.upstream_url, self.timeout_secs)?;
+        let owned_client;
+        let client = match existing_client {
+            Some(c) => c,
+            None => {
+                owned_client = build_service_http_client(&self.upstream_url, self.timeout_secs)?;
+                &owned_client
+            }
+        };
         let lookup_url = format!("{}/movie/lookup", self.upstream_url.trim_end_matches('/'));
         let mut lookup_req = client
             .get(&lookup_url)
@@ -216,6 +231,16 @@ impl MetadataClassifier {
     }
 
     pub async fn classify(&self, tmdb_id: i64) -> Result<Decision, String> {
+        self.classify_with_client_and_lookup(tmdb_id, None, None)
+            .await
+    }
+
+    pub async fn classify_with_client_and_lookup(
+        &self,
+        tmdb_id: i64,
+        existing_client: Option<&Client>,
+        lookup_row: Option<&Value>,
+    ) -> Result<Decision, String> {
         let policy = load_policy(&self.policy_path)?;
         let rules = match &self.rules_store {
             Some(store) => store.get("radarr")?,
@@ -232,7 +257,13 @@ impl MetadataClassifier {
                 root_folder: None,
             });
         }
-        let metadata = self.fetch_metadata(tmdb_id).await?;
+        let metadata = match lookup_row {
+            Some(row) => movie_lookup_to_metadata(row),
+            None => {
+                self.fetch_metadata_with_client(tmdb_id, existing_client)
+                    .await?
+            }
+        };
         let ctx = radarr_context(&metadata, &policy);
         let (hit, _trace) = evaluate(&ctx, &rules, "radarr");
         if let Some(rule) = hit {

@@ -97,7 +97,7 @@ impl TautulliAdapter {
 
     fn is_action_allowed(&self, action_id: &str) -> bool {
         match &self.settings_store {
-            Some(store) => is_allowed_in(&store.actions_snapshot(), "tautulli", action_id),
+            Some(store) => is_allowed_in(&store.actions_arc(), "tautulli", action_id),
             None => true,
         }
     }

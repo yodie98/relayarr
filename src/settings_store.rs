@@ -3,8 +3,9 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
+use arc_swap::ArcSwap;
 use serde_json::{Map, Value, json};
 use url::Url;
 
@@ -709,10 +710,19 @@ fn merge_loaded(raw: &Map<String, Value>) -> Value {
     data
 }
 
+fn extract_actions_arc(data: &Value) -> Arc<Value> {
+    Arc::new(
+        data.get("actions")
+            .cloned()
+            .unwrap_or_else(|| Value::Object(Map::new())),
+    )
+}
+
 pub struct SettingsStore {
     path: PathBuf,
     pub load_error: bool,
     data: RwLock<Value>,
+    actions_cache: ArcSwap<Value>,
 }
 
 impl SettingsStore {
@@ -730,10 +740,13 @@ impl SettingsStore {
                         if idx == 1 {
                             load_error = true;
                         }
+                        let merged = merge_loaded(&map);
+                        let actions_cache = ArcSwap::new(extract_actions_arc(&merged));
                         return Ok(Self {
                             path,
                             load_error,
-                            data: RwLock::new(merge_loaded(&map)),
+                            data: RwLock::new(merged),
+                            actions_cache,
                         });
                     }
                 }
@@ -747,10 +760,13 @@ impl SettingsStore {
         if saw_existing {
             return Err("settings file corrupt and no valid backup".to_string());
         }
+        let defaults = default_settings_value();
+        let actions_cache = ArcSwap::new(extract_actions_arc(&defaults));
         Ok(Self {
             path,
             load_error: false,
-            data: RwLock::new(default_settings_value()),
+            data: RwLock::new(defaults),
+            actions_cache,
         })
     }
 
@@ -758,13 +774,13 @@ impl SettingsStore {
         self.data.read().unwrap().clone()
     }
 
+    /// Lock-free read of the current `actions` map for data-plane hot paths.
+    pub fn actions_arc(&self) -> Arc<Value> {
+        self.actions_cache.load_full()
+    }
+
     pub fn actions_snapshot(&self) -> Value {
-        self.data
-            .read()
-            .unwrap()
-            .get("actions")
-            .cloned()
-            .unwrap_or_else(|| Value::Object(Map::new()))
+        (**self.actions_cache.load()).clone()
     }
 
     pub fn notifications_snapshot(&self) -> Value {
@@ -1015,6 +1031,7 @@ impl SettingsStore {
 
         let serialized = serde_json::to_string_pretty(&new).map_err(|e| e.to_string())?;
         atomic_write_0600(&self.path, &serialized, true).map_err(|e| e.to_string())?;
+        self.actions_cache.store(extract_actions_arc(&new));
         *guard = new.clone();
         Ok(new)
     }
@@ -1023,6 +1040,7 @@ impl SettingsStore {
         let mut guard = self.data.write().unwrap();
         let serialized = serde_json::to_string_pretty(&previous).map_err(|e| e.to_string())?;
         atomic_write_0600(&self.path, &serialized, true).map_err(|e| e.to_string())?;
+        self.actions_cache.store(extract_actions_arc(&previous));
         *guard = previous;
         Ok(())
     }

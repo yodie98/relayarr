@@ -4242,3 +4242,291 @@ async fn test_sonarr_direct_episode_search_consistently_rejected_and_classified(
         .await;
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn test_pr3_raw_sonarr_get_single_radarr_lookups_and_arc_actions() {
+    use crate::metadata::MetadataClassifier;
+    use crate::radarr::{RadarrAdapter, RadarrConfig};
+    use crate::rules::RulesStore;
+    use crate::settings_store::SettingsStore;
+    use crate::sonarr::{SonarrAdapter, SonarrConfig};
+    use axum::body::Bytes;
+    use axum::http::HeaderMap;
+    use axum::routing::{get, post};
+    use http_body_util::BodyExt;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let dir = TempDir::new().unwrap();
+
+    // 1. SettingsStore::actions_arc() shares the same Arc across reads and swaps on update/restore.
+    let store = SettingsStore::open(dir.path().join("settings.json")).unwrap();
+    let a1 = store.actions_arc();
+    let a2 = store.actions_arc();
+    assert!(Arc::ptr_eq(&a1, &a2));
+    let before = store.snapshot();
+    store
+        .update(&json!({"actions": {"radarr": {"reads": {"enabled": false}}}}))
+        .unwrap();
+    let a3 = store.actions_arc();
+    assert!(!Arc::ptr_eq(&a1, &a3));
+    assert_eq!(a3["radarr"]["reads"]["enabled"], json!(false));
+    store.restore(before).unwrap();
+    let a4 = store.actions_arc();
+    assert!(!Arc::ptr_eq(&a3, &a4));
+    assert!(a4.get("radarr").is_none());
+
+    // 2. Sonarr GET forwards raw upstream JSON bytes without DOM parse/re-serialization.
+    let raw_series_payload = "[ {  \"id\" : 1 , \"title\" : \"Raw Pass\" } ]";
+    let raw_copy = raw_series_payload.to_string();
+    let sonarr_mock = axum::Router::new().route(
+        "/api/v3/series",
+        get(move || {
+            let body = raw_copy.clone();
+            async move {
+                axum::response::Response::builder()
+                    .status(200)
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(body))
+                    .unwrap()
+            }
+        }),
+    );
+    let s_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let s_addr = s_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(s_listener, sonarr_mock).await;
+    });
+
+    let caller = "C".repeat(36);
+    let backend = "B".repeat(36);
+    let sonarr = SonarrAdapter::new(
+        SonarrConfig {
+            upstream_url: format!("http://{s_addr}/api/v3"),
+            caller_key: caller.clone(),
+            backend_key: backend.clone(),
+            shared_caller_key: String::new(),
+            state_path: dir.path().join("sonarr.db"),
+            allowed_root_folders: vec!["/tv".into()],
+            request_timeout: 5.0,
+        },
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert("x-api-key", caller.parse().unwrap());
+    let resp = sonarr
+        .handle(
+            Method::GET,
+            "/sonarr/api/v3/series".parse().unwrap(),
+            headers,
+            Bytes::new(),
+        )
+        .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(bytes.as_ref(), raw_series_payload.as_bytes());
+
+    // 3. Radarr POST /movie reuses its movie/lookup row (1 lookup, not 2),
+    //    PUT /movie does a single GET /movie/{id} under lock, and RefreshMonitoredDownloads succeeds.
+    let lookup_hits = Arc::new(AtomicUsize::new(0));
+    let movie_get_hits = Arc::new(AtomicUsize::new(0));
+    let lh = Arc::clone(&lookup_hits);
+    let mh = Arc::clone(&movie_get_hits);
+    let radarr_mock = axum::Router::new()
+        .route(
+            "/api/v3/movie",
+            get(|| async { axum::Json(json!([])) })
+                .post(|axum::Json(body): axum::Json<Value>| async move { axum::Json(body) })
+                .put(|axum::Json(body): axum::Json<Value>| async move { axum::Json(body) }),
+        )
+        .route(
+            "/api/v3/movie/lookup",
+            get(move || {
+                let lh = Arc::clone(&lh);
+                async move {
+                    lh.fetch_add(1, Ordering::SeqCst);
+                    axum::Json(json!([{
+                        "tmdbId": 550,
+                        "title": "Fight Club",
+                        "year": 1999,
+                        "genres": ["Drama"],
+                        "ratings": { "imdb": { "value": 8.8, "votes": 2000000 } },
+                        "images": []
+                    }]))
+                }
+            }),
+        )
+        .route(
+            "/api/v3/movie/10",
+            get(move || {
+                let mh = Arc::clone(&mh);
+                async move {
+                    mh.fetch_add(1, Ordering::SeqCst);
+                    axum::Json(json!({
+                        "id": 10,
+                        "tmdbId": 550,
+                        "title": "Fight Club",
+                        "year": 1999,
+                        "path": "/movies/Fight Club (1999)",
+                        "rootFolderPath": "/movies",
+                        "qualityProfileId": 4,
+                        "monitored": true,
+                        "hasFile": false,
+                        "movieFileId": 0,
+                        "tags": [],
+                        "minimumAvailability": "released"
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/api/v3/qualityprofile",
+            get(|| async {
+                axum::Json(json!([
+                    {"id": 4, "name": "HD-1080p"},
+                    {"id": 7, "name": "Ultra-HD"}
+                ]))
+            }),
+        )
+        .route(
+            "/api/v3/queue",
+            get(|| async { axum::Json(json!({"totalRecords": 0, "records": []})) }),
+        )
+        .route(
+            "/api/v3/command",
+            post(|| async { axum::Json(json!({"id": 99, "name": "RefreshMonitoredDownloads"})) }),
+        );
+
+    let r_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let r_addr = r_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(r_listener, radarr_mock).await;
+    });
+
+    let policy_path = dir.path().join("policy.json");
+    fs::write(
+        &policy_path,
+        r#"{"version":"test-v1","approved_4k_tmdb_ids":[]}"#,
+    )
+    .unwrap();
+    let rules_store = Arc::new(RulesStore::open(dir.path().join("rules.json")));
+    rules_store
+        .save(&[json!({
+            "id": "r1",
+            "service": "radarr",
+            "name": "Upgrade high IMDb",
+            "enabled": true,
+            "priority": 1,
+            "match": "all",
+            "conditions": [
+                {"field": "imdb_rating", "op": "gte", "value": 8.0}
+            ],
+            "action": {
+                "type": "apply_profile",
+                "profile_id": 7,
+                "profile_name": "Ultra-HD"
+            }
+        })])
+        .unwrap();
+
+    let radarr = RadarrAdapter::new(
+        RadarrConfig {
+            upstream_url: format!("http://{r_addr}/api/v3"),
+            caller_key: caller.clone(),
+            backend_key: backend.clone(),
+            shared_caller_key: String::new(),
+            state_path: dir.path().join("radarr.db"),
+            upstream_host: None,
+            request_timeout: 5.0,
+            max_body_bytes: 1024 * 1024,
+            allowed_root_folders: vec!["/movies".into()],
+            allowed_tag_ids: vec![],
+            minimum_availability: "released".into(),
+        },
+        MetadataClassifier {
+            policy_path,
+            upstream_url: format!("http://{r_addr}/api/v3"),
+            backend_key: backend,
+            upstream_host: None,
+            timeout_secs: 5.0,
+            rules_store: Some(rules_store),
+        },
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+
+    // POST /movie should evaluate the rule using the already-fetched lookup row (1 hit total).
+    let mut h_post = HeaderMap::new();
+    h_post.insert("x-api-key", caller.parse().unwrap());
+    let post_resp = radarr
+        .handle(
+            Method::POST,
+            "/radarr/api/v3/movie".parse().unwrap(),
+            h_post,
+            Bytes::from(
+                json!({
+                    "tmdbId": 550,
+                    "title": "Fight Club",
+                    "year": 1999,
+                    "qualityProfileId": 4,
+                    "rootFolderPath": "/movies",
+                    "monitored": true,
+                    "addOptions": { "searchForMovie": true }
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+    assert_eq!(post_resp.status(), StatusCode::OK);
+    let post_json: Value =
+        serde_json::from_slice(&post_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(post_json["qualityProfileId"], json!(7));
+    assert_eq!(lookup_hits.load(Ordering::SeqCst), 1);
+
+    // PUT /movie should only read GET /movie/10 once under lock.
+    let mut h_put = HeaderMap::new();
+    h_put.insert("x-api-key", caller.parse().unwrap());
+    let put_resp = radarr
+        .handle(
+            Method::PUT,
+            "/radarr/api/v3/movie".parse().unwrap(),
+            h_put,
+            Bytes::from(
+                json!({
+                    "id": 10,
+                    "tmdbId": 550,
+                    "title": "Fight Club",
+                    "year": 1999,
+                    "path": "/movies/Fight Club (1999)",
+                    "rootFolderPath": "/movies",
+                    "qualityProfileId": 4,
+                    "monitored": true,
+                    "tags": [],
+                    "minimumAvailability": "announced",
+                    "addOptions": { "searchForMovie": false }
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+    assert_eq!(put_resp.status(), StatusCode::OK);
+    assert_eq!(movie_get_hits.load(Ordering::SeqCst), 1);
+
+    // RefreshMonitoredDownloads fast-path succeeds.
+    let mut h_cmd = HeaderMap::new();
+    h_cmd.insert("x-api-key", caller.parse().unwrap());
+    let cmd_resp = radarr
+        .handle(
+            Method::POST,
+            "/radarr/api/v3/command".parse().unwrap(),
+            h_cmd,
+            Bytes::from(r#"{"name":"RefreshMonitoredDownloads"}"#),
+        )
+        .await;
+    assert_eq!(cmd_resp.status(), StatusCode::OK);
+}
