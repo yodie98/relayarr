@@ -754,8 +754,7 @@ impl AdminConfig {
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| "missing jwks_uri".to_string())?;
-            let clean_uri =
-                validate_oidc_url(uri).map_err(|_| "invalid jwks_uri".to_string())?;
+            let clean_uri = validate_oidc_url(uri).map_err(|_| "invalid jwks_uri".to_string())?;
             guard.jwks_uri = clean_uri;
             guard.discovery_at = now;
         }

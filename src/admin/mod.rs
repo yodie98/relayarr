@@ -24,12 +24,12 @@ use uuid::Uuid;
 use crate::actions::{catalog_for, public_view_in, should_notify_denied_in};
 use crate::api_keys::ApiKeyRecord;
 use crate::audit::{AuditMeta, AuditQuery, MAX_AUDIT_OFFSET};
+#[cfg(test)]
+use crate::auth::hash_password;
 use crate::auth::{
     AdminConfig, COOKIE_NAME, LOGIN_WINDOW_SECS, SESSION_TTL, derive_session_secret,
     make_session_token, resolve_principal, trust_proxy_headers,
 };
-#[cfg(test)]
-use crate::auth::hash_password;
 use crate::mcp::{McpClient, handle_rpc};
 use crate::metadata::{MetadataClassifier, build_http_client};
 use crate::policy::load_policy;
