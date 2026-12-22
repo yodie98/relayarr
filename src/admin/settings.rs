@@ -345,14 +345,8 @@ pub(super) async fn ep_change_password(
         );
     }
     let val = serde_json::from_slice::<Value>(&body).unwrap_or_else(|_| json!({}));
-    let current = val
-        .get("current_password")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let new_pw = val
-        .get("new_password")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let current = val.get("current_password").and_then(|v| v.as_str());
+    let new_pw = val.get("new_password").and_then(|v| v.as_str());
 
     let peer_addr = extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
     if state.login_limiter.is_limited(peer_addr, &headers) {
@@ -370,18 +364,24 @@ pub(super) async fn ep_change_password(
 
     let mut cfg = admin_lock.write().await;
     let initial_password = cfg.password_hash.is_empty();
-    if !initial_password
-        && !crate::auth::verify_password_async(current.to_string(), cfg.password_hash.clone()).await
-    {
-        state.login_limiter.record_failure(peer_addr, &headers);
-        return json_err(StatusCode::UNAUTHORIZED, "current password incorrect");
+    if !initial_password {
+        let valid_current = match current.filter(|s| !s.is_empty()) {
+            Some(c) => {
+                crate::auth::verify_password_async(c.to_string(), cfg.password_hash.clone()).await
+            }
+            None => false,
+        };
+        if !valid_current {
+            state.login_limiter.record_failure(peer_addr, &headers);
+            return json_err(StatusCode::UNAUTHORIZED, "current password incorrect");
+        }
     }
-    if new_pw.len() < 8 || new_pw.len() > 256 {
+    let Some(new_pw) = new_pw.filter(|s| (8..=256).contains(&s.len())) else {
         return json_err(
             StatusCode::BAD_REQUEST,
             "new password must be 8–256 characters",
         );
-    }
+    };
     let Ok(new_hash) = crate::auth::hash_password_async(new_pw.to_string()).await else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "password hashing failed");
     };
