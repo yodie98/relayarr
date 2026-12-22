@@ -19,7 +19,6 @@ use sha2::Sha256;
 use tokio::sync::RwLock as AsyncRwLock;
 
 use crate::api_keys::ApiKeyStore;
-use crate::metadata::build_http_client;
 use crate::util::{atomic_write_0600, ct_eq, ct_eq_str, now_secs, sha256_hex};
 
 pub const COOKIE_NAME: &str = "relayarr_admin_session";
@@ -78,6 +77,32 @@ pub fn verify_password(password: &str, stored: &str) -> bool {
     ct_eq(&dk, &expected_dk)
 }
 
+const SCRYPT_MAX_CONCURRENCY: usize = 2;
+
+fn scrypt_semaphore() -> &'static Arc<tokio::sync::Semaphore> {
+    static SEM: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
+    SEM.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(SCRYPT_MAX_CONCURRENCY)))
+}
+
+pub async fn hash_password_async(password: String) -> Result<String, String> {
+    let _permit = scrypt_semaphore()
+        .acquire()
+        .await
+        .map_err(|_| "password hasher unavailable".to_string())?;
+    tokio::task::spawn_blocking(move || hash_password(&password))
+        .await
+        .map_err(|_| "password hashing failed".to_string())
+}
+
+pub async fn verify_password_async(password: String, stored: String) -> bool {
+    let Ok(_permit) = scrypt_semaphore().acquire().await else {
+        return false;
+    };
+    tokio::task::spawn_blocking(move || verify_password(&password, &stored))
+        .await
+        .unwrap_or(false)
+}
+
 fn hmac_sha256(secret: &[u8], data: &[u8]) -> Vec<u8> {
     let mut mac = HmacSha256::new_from_slice(secret).expect("HMAC accepts any key size");
     mac.update(data);
@@ -122,6 +147,22 @@ pub struct RevokedSessionStore {
     entries: Mutex<HashMap<String, f64>>,
 }
 
+pub const MAX_REVOKED_SESSIONS: usize = 4096;
+
+fn insert_revoked_capped(map: &mut HashMap<String, f64>, hash: String, exp: f64, now: f64) {
+    map.retain(|_, e| e.is_finite() && *e >= now);
+    if !map.contains_key(&hash) && map.len() >= MAX_REVOKED_SESSIONS {
+        if let Some(oldest_key) = map
+            .iter()
+            .min_by(|(_, a), (_, b)| a.total_cmp(b))
+            .map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest_key);
+        }
+    }
+    map.insert(hash, exp);
+}
+
 impl RevokedSessionStore {
     pub fn open(path: PathBuf) -> Self {
         let now = now_secs();
@@ -130,6 +171,17 @@ impl RevokedSessionStore {
             .and_then(|raw| serde_json::from_str::<HashMap<String, f64>>(&raw).ok())
             .unwrap_or_default();
         entries.retain(|_, exp| exp.is_finite() && *exp >= now);
+        while entries.len() > MAX_REVOKED_SESSIONS {
+            if let Some(oldest_key) = entries
+                .iter()
+                .min_by(|(_, a), (_, b)| a.total_cmp(b))
+                .map(|(k, _)| k.clone())
+            {
+                entries.remove(&oldest_key);
+            } else {
+                break;
+            }
+        }
         Self {
             path,
             entries: Mutex::new(entries),
@@ -144,8 +196,7 @@ impl RevokedSessionStore {
         let hash = sha256_hex(token);
         let exp = token_revocation_expiry(token, now);
         let mut map = self.entries.lock().unwrap();
-        map.retain(|_, e| e.is_finite() && *e >= now);
-        map.insert(hash, exp);
+        insert_revoked_capped(&mut map, hash, exp, now);
         if let Ok(text) = serde_json::to_string(&*map) {
             let _ = atomic_write_0600(&self.path, &text, false);
         }
@@ -176,8 +227,7 @@ pub fn revoke_session_token(token: &str) {
     let hash = sha256_hex(token);
     let exp = token_revocation_expiry(token, now);
     let mut map = revoked_sessions().lock().unwrap();
-    map.retain(|_, e| *e >= now);
-    map.insert(hash, exp);
+    insert_revoked_capped(&mut map, hash, exp, now);
 }
 
 pub fn is_session_token_revoked(token: &str) -> bool {
@@ -294,6 +344,12 @@ impl LoginRateLimiter {
     pub fn record_failure(&self, peer: Option<SocketAddr>, headers: &HeaderMap) {
         let key = Self::client_key(peer, headers);
         self.record_failure_for_key(key, now_secs());
+    }
+
+    pub fn reset(&self, peer: Option<SocketAddr>, headers: &HeaderMap) {
+        let key = Self::client_key(peer, headers);
+        let mut map = self.buckets.lock().unwrap();
+        map.remove(&key);
     }
 
     fn record_failure_for_key(&self, key: String, now: f64) {
@@ -444,6 +500,30 @@ pub struct AdminConfig {
     pub revoked_sessions: Option<Arc<RevokedSessionStore>>,
     pub setup_token_hash: Option<String>,
     jwks_cache: AsyncRwLock<JwksCache>,
+}
+
+fn validate_oidc_url(raw: &str) -> Result<String, String> {
+    let clean = crate::util::validate_app_url(raw)?;
+    let parsed = url::Url::parse(&clean).map_err(|_| "invalid OIDC URL".to_string())?;
+    if parsed.scheme() == "https" {
+        return Ok(clean);
+    }
+    if parsed.scheme() == "http" {
+        if let Some(host) = parsed.host_str() {
+            let bare = host
+                .strip_prefix('[')
+                .and_then(|s| s.strip_suffix(']'))
+                .unwrap_or(host);
+            let is_loopback = bare.eq_ignore_ascii_case("localhost")
+                || bare
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback());
+            if is_loopback {
+                return Ok(clean);
+            }
+        }
+    }
+    Err("OIDC URL must use https:// (http:// is allowed only for loopback)".to_string())
 }
 
 impl AdminConfig {
@@ -640,7 +720,6 @@ impl AdminConfig {
                 }
             }
         }
-        let client = build_http_client(10.0);
         let mut guard = self.jwks_cache.write().await;
         let now = now_secs();
         if let Some(ref jwks) = guard.jwks {
@@ -655,10 +734,13 @@ impl AdminConfig {
             guard.last_forced_at = now;
         }
         if force || guard.jwks_uri.is_empty() || (now - guard.discovery_at) >= 3600.0 {
-            let issuer = crate::util::validate_app_url(&self.oidc_issuer)
+            let issuer = validate_oidc_url(&self.oidc_issuer)
                 .map_err(|_| "invalid OIDC issuer URL".to_string())?;
             let disc_url = format!("{issuer}/.well-known/openid-configuration");
-            let r = client
+            let disc_client = crate::util::build_outbound_http_client(&disc_url, 10.0)
+                .await
+                .map_err(|_| "invalid OIDC issuer URL".to_string())?;
+            let r = disc_client
                 .get(&disc_url)
                 .send()
                 .await
@@ -673,11 +755,14 @@ impl AdminConfig {
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| "missing jwks_uri".to_string())?;
             let clean_uri =
-                crate::util::validate_app_url(uri).map_err(|_| "invalid jwks_uri".to_string())?;
+                validate_oidc_url(uri).map_err(|_| "invalid jwks_uri".to_string())?;
             guard.jwks_uri = clean_uri;
             guard.discovery_at = now;
         }
-        let r = client
+        let jwks_client = crate::util::build_outbound_http_client(&guard.jwks_uri, 10.0)
+            .await
+            .map_err(|_| "invalid jwks_uri".to_string())?;
+        let r = jwks_client
             .get(&guard.jwks_uri)
             .send()
             .await
@@ -769,6 +854,31 @@ pub fn get_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
                     }
                 }
             }
+        }
+    }
+    None
+}
+
+/// Verify an explicit Bearer/admin/API-key token directly (no session cookie or forward-auth fallback).
+pub async fn resolve_token_principal(token: &str, cfg: &AdminConfig) -> Option<String> {
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(principal) = cfg.verify_jwt(trimmed).await {
+        return Some(principal);
+    }
+    if !cfg.admin_key.is_empty() && ct_eq_str(trimmed, &cfg.admin_key) {
+        return Some("admin-key".to_string());
+    }
+    if let Some(ref store) = cfg.api_key_store {
+        if let Some(rec) = store.find_by_hash(&sha256_hex(trimmed)) {
+            store.touch(&rec.id, 300.0);
+            return Some(if rec.access == "read" {
+                format!("apikey-read:{}", rec.name)
+            } else {
+                format!("apikey:{}", rec.name)
+            });
         }
     }
     None
@@ -1013,5 +1123,56 @@ mod tests {
             .await
             .expect("should use cached JWKS during cooldown");
         assert!(cached.keys.is_empty());
+    }
+
+    #[test]
+    fn validate_oidc_url_requires_https_except_loopback() {
+        assert!(validate_oidc_url("https://idp.example.com").is_ok());
+        assert!(validate_oidc_url("http://127.0.0.1:8080").is_ok());
+        assert!(validate_oidc_url("http://localhost:8080").is_ok());
+        assert!(validate_oidc_url("http://[::1]:8080").is_ok());
+        assert!(validate_oidc_url("http://idp.example.com").is_err());
+        assert!(validate_oidc_url("http://192.168.1.50:8080").is_err());
+        assert!(validate_oidc_url("https://169.254.169.254").is_err());
+    }
+
+    #[test]
+    fn revoked_sessions_map_is_capped() {
+        let mut map = HashMap::new();
+        let now = now_secs();
+        for i in 0..(MAX_REVOKED_SESSIONS + 32) {
+            insert_revoked_capped(&mut map, format!("tok-{i}"), now + 100.0 + (i as f64), now);
+        }
+        assert_eq!(map.len(), MAX_REVOKED_SESSIONS);
+        assert!(!map.contains_key("tok-0"));
+        assert!(map.contains_key(&format!("tok-{}", MAX_REVOKED_SESSIONS + 31)));
+    }
+
+    #[tokio::test]
+    async fn resolve_token_principal_ignores_cookies() {
+        let cfg = AdminConfig::new(
+            "a".repeat(48),
+            String::new(),
+            false,
+            b"session-secret-bytes-for-testing".to_vec(),
+            b"session-secret-bytes-for-testing".to_vec(),
+            0,
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            Vec::new(),
+            Vec::new(),
+            String::new(),
+            None,
+        );
+        let session_tok = make_session_token(&cfg.session_secret, "admin", 3600);
+        assert!(resolve_token_principal(&session_tok, &cfg).await.is_none());
+        assert_eq!(
+            resolve_token_principal(&cfg.admin_key, &cfg)
+                .await
+                .as_deref(),
+            Some("admin-key")
+        );
     }
 }

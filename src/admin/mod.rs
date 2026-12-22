@@ -25,10 +25,11 @@ use crate::actions::{catalog_for, public_view_in, should_notify_denied_in};
 use crate::api_keys::ApiKeyRecord;
 use crate::audit::{AuditMeta, AuditQuery, MAX_AUDIT_OFFSET};
 use crate::auth::{
-    AdminConfig, COOKIE_NAME, LOGIN_WINDOW_SECS, SESSION_TTL, derive_session_secret, hash_password,
-    make_session_token, resolve_principal, revoke_session_token, trust_proxy_headers,
-    verify_password,
+    AdminConfig, COOKIE_NAME, LOGIN_WINDOW_SECS, SESSION_TTL, derive_session_secret,
+    make_session_token, resolve_principal, trust_proxy_headers,
 };
+#[cfg(test)]
+use crate::auth::hash_password;
 use crate::mcp::{McpClient, handle_rpc};
 use crate::metadata::{MetadataClassifier, build_http_client};
 use crate::policy::load_policy;
@@ -164,7 +165,7 @@ fn check_admin_csrf(
     }
     let has_sfs = if let Some(raw) = headers.get("sec-fetch-site") {
         let val = raw.to_str().ok().map(str::trim).unwrap_or("");
-        if !val.eq_ignore_ascii_case("same-origin") && !val.eq_ignore_ascii_case("none") {
+        if !val.eq_ignore_ascii_case("same-origin") {
             return Err("cross-origin request blocked");
         }
         true
@@ -974,7 +975,9 @@ async fn ep_mcp(
     };
     let allowed = {
         let cfg = admin_lock.read().await;
-        resolve_principal(&headers, &cfg).await.is_some()
+        crate::auth::resolve_token_principal(&token, &cfg)
+            .await
+            .is_some()
     };
     if !allowed {
         return mcp_unauthorized();

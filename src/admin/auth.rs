@@ -40,6 +40,7 @@ pub(super) async fn ep_session(
 
 pub(super) async fn ep_auth_setup(
     State(state): State<Arc<GatewayState>>,
+    extensions: axum::http::Extensions,
     headers: HeaderMap,
     uri: Uri,
     body: Bytes,
@@ -49,6 +50,19 @@ pub(super) async fn ep_auth_setup(
     let Some(ref admin_lock) = rt.admin else {
         return json_err(StatusCode::NOT_FOUND, "Not Found");
     };
+    let peer_addr = extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
+    if state.login_limiter.is_limited(peer_addr, &headers) {
+        let mut resp = (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "error": "Too many setup attempts. Try again later." })),
+        )
+            .into_response();
+        resp.headers_mut().insert(
+            http::header::RETRY_AFTER,
+            HeaderValue::from_str(&(LOGIN_WINDOW_SECS as i64).to_string()).unwrap(),
+        );
+        return resp;
+    }
     let mut cfg = admin_lock.write().await;
     if !cfg.setup_required || cfg.password_enabled() || cfg.oidc_enabled() {
         return json_err(StatusCode::FORBIDDEN, "initial setup already completed");
@@ -63,6 +77,7 @@ pub(super) async fn ep_auth_setup(
             .map(str::trim)
             .unwrap_or("");
         if presented.is_empty() || !ct_eq_str(&sha256_hex(presented), expected_hash) {
+            state.login_limiter.record_failure(peer_addr, &headers);
             return json_err(StatusCode::FORBIDDEN, "invalid or missing setup token");
         }
     }
@@ -72,7 +87,9 @@ pub(super) async fn ep_auth_setup(
     if pw.len() < 8 || pw.len() > 256 {
         return json_err(StatusCode::BAD_REQUEST, "password must be 8–256 characters");
     }
-    let pw_hash = hash_password(pw);
+    let Ok(pw_hash) = crate::auth::hash_password_async(pw.to_string()).await else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "password hashing failed");
+    };
     if let Err(e) = rt
         .settings_store
         .update(&json!({ "admin": { "password_hash": &pw_hash } }))
@@ -85,6 +102,7 @@ pub(super) async fn ep_auth_setup(
     let _ = fs::remove_file(rt.state_dir.join(".setup-token.sha256"));
     let token = make_session_token(&cfg.session_secret, "admin", SESSION_TTL);
     drop(cfg);
+    state.login_limiter.reset(peer_addr, &headers);
     if let Some(ref audit) = rt.audit {
         audit.record(
             "admin-settings",
@@ -117,10 +135,13 @@ pub(super) async fn ep_login(
     let Some(ref admin_lock) = rt.admin else {
         return json_err(StatusCode::NOT_FOUND, "Not Found");
     };
-    let cfg = admin_lock.read().await;
-    if !cfg.password_enabled() {
-        return json_err(StatusCode::NOT_FOUND, "password login not configured");
-    }
+    let stored_hash = {
+        let cfg = admin_lock.read().await;
+        if !cfg.password_enabled() {
+            return json_err(StatusCode::NOT_FOUND, "password login not configured");
+        }
+        cfg.password_hash.clone()
+    };
     let password = serde_json::from_slice::<Value>(&body)
         .ok()
         .and_then(|v| {
@@ -156,12 +177,14 @@ pub(super) async fn ep_login(
         return resp;
     }
 
-    if password.is_empty() || !verify_password(&password, &cfg.password_hash) {
+    if password.is_empty() || !crate::auth::verify_password_async(password, stored_hash).await {
         state.login_limiter.record_failure(peer_addr, &headers);
         return json_err(StatusCode::UNAUTHORIZED, "invalid credentials");
     }
-    let token = make_session_token(&cfg.session_secret, "admin", SESSION_TTL);
-    drop(cfg);
+    let token = {
+        let cfg = admin_lock.read().await;
+        make_session_token(&cfg.session_secret, "admin", SESSION_TTL)
+    };
     if let Some(ref audit) = rt.audit {
         audit.record(
             "admin-login",
@@ -189,9 +212,10 @@ pub(super) async fn ep_logout(
     if let Some(tok) = crate::auth::get_cookie(&headers, COOKIE_NAME) {
         let active = state.current();
         if let Some(ref admin_lock) = active.runtime.admin {
-            admin_lock.read().await.revoke_session(&tok);
-        } else {
-            revoke_session_token(&tok);
+            let cfg = admin_lock.read().await;
+            if crate::auth::verify_session_token(&cfg.session_secret, &tok).is_some() {
+                cfg.revoke_session(&tok);
+            }
         }
     }
     let mut resp = Json(json!({ "ok": true })).into_response();
