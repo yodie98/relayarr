@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.2.15
+
+- **Logout revocation & `scrypt` DoS hardening.** `POST /admin/api/auth/logout` now verifies the session cookie signature before recording a revocation, and both the in-memory map and `RevokedSessionStore` are capped at `4096` entries (evicting expired then oldest entries). `scrypt` password hashing/verification runs via `tokio::task::spawn_blocking` behind a 2-permit semaphore, and `ep_login` releases the `admin_lock` read guard before hashing.
+- **DNS-pinned outbound HTTP clients.** Switched Seerr connection tests (`ep_settings_test`), `SeerrAdminClient`, and OIDC discovery/JWKS fetches to `build_outbound_http_client()` so link-local/unspecified targets (including DNS rebinding) are blocked consistently.
+- **Breaking — OIDC `https://` requirement.** OIDC issuer and discovered `jwks_uri` URLs must now use `https://` (loopback `http://` remains allowed for local development/testing).
+- **Breaking — API key scoping restrictions.** `apikey:*` callers can no longer create API keys, revoke API keys, rotate other API keys by ID (self-rotation remains allowed), or call `POST /admin/api/settings/password`.
+- **Admin-plane hardening.** Tightened CSRF `Sec-Fetch-Site` on mutating `/admin/api/` requests to `same-origin` only, applied `login_limiter` to `POST /admin/api/auth/setup` (resetting the client bucket upon successful setup), verified `/mcp` Bearer/admin tokens directly without session-cookie fallback, and removed empty-string password fallbacks in `ep_change_password` to satisfy CodeQL.
+
 ## v0.2.14
 
 - **Data-plane security & DoS hardening.** Enforced caller-key auth before body buffering, added per-client auth failure rate limiting (`429` + `Retry-After`), a bounded concurrency semaphore (`503` + `Retry-After`), a strict 256 KiB data-plane body cap (`413`), and zero-body rejection on `GET`/`DELETE`. Hardened caller-key extraction to fail closed on malformed or duplicate credentials, gated `X-Forwarded-For` audit logging behind `RELAYARR_TRUST_PROXY`, and blocked link-local/unspecified targets in outbound webhook, ntfy, and service HTTP clients.
