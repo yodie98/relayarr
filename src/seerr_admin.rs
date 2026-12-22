@@ -9,7 +9,7 @@ use reqwest::Method;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
-use crate::metadata::build_http_client;
+use crate::util::build_outbound_http_client;
 
 #[derive(Debug)]
 pub struct SeerrApiError {
@@ -47,8 +47,13 @@ impl SeerrAdminClient {
         body: Option<&Value>,
         write: bool,
     ) -> Result<reqwest::Response, SeerrApiError> {
-        let client = build_http_client(self.timeout_secs);
         let url = format!("{}{}", self.base_url, path);
+        let client = build_outbound_http_client(&self.base_url, self.timeout_secs)
+            .await
+            .map_err(|e| SeerrApiError {
+                status: 400,
+                message: e,
+            })?;
         let mut req = client
             .request(method, &url)
             .header("x-api-key", &self.api_key);

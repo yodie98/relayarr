@@ -30,6 +30,12 @@ pub(super) async fn ep_api_key_create(
         Ok(x) => x,
         Err(r) => return r,
     };
+    if principal.starts_with("apikey") {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "API keys cannot create other API keys",
+        );
+    }
     let cfg = admin_lock.read().await;
     let Some(ref store) = cfg.api_key_store else {
         return json_err(StatusCode::NOT_FOUND, "api keys not available");
@@ -108,6 +114,9 @@ pub(super) async fn ep_api_key_revoke(
         Ok(x) => x,
         Err(r) => return r,
     };
+    if principal.starts_with("apikey") {
+        return json_err(StatusCode::FORBIDDEN, "API keys cannot revoke API keys");
+    }
     let cfg = admin_lock.read().await;
     let Some(ref store) = cfg.api_key_store else {
         return json_err(StatusCode::NOT_FOUND, "api keys not available");
@@ -148,6 +157,14 @@ pub(super) async fn ep_api_key_rotate(
         Err(r) => return r,
     };
     let cfg = admin_lock.read().await;
+    if principal.starts_with("apikey")
+        && !presented_key_record(&headers, &cfg).is_some_and(|pr| pr.id == key_id)
+    {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "an API key caller may only rotate its own key",
+        );
+    }
     let Some(ref store) = cfg.api_key_store else {
         return json_err(StatusCode::NOT_FOUND, "api keys not available");
     };
@@ -227,6 +244,12 @@ pub(super) async fn ep_api_key_rotate_current(
         Ok(x) => x,
         Err(r) => return r,
     };
+    if principal.starts_with("apikey") {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "API keys cannot create other API keys",
+        );
+    }
     let cfg = admin_lock.read().await;
     let Some(ref store) = cfg.api_key_store else {
         return json_err(StatusCode::NOT_FOUND, "api keys not available");

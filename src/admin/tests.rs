@@ -112,6 +112,12 @@ mod seerr_enrollment_tests {
         );
         assert!(check_admin_csrf(&Method::DELETE, uri.path(), &h, &uri).is_err());
 
+        // Sec-Fetch-Site: none is rejected on mutating /admin/api/ requests
+        let mut h = HeaderMap::new();
+        h.insert(http::header::HOST, "relayarr.local:8791".parse().unwrap());
+        h.insert("sec-fetch-site", "none".parse().unwrap());
+        assert!(check_admin_csrf(&Method::POST, uri.path(), &h, &uri).is_err());
+
         // Cookie-only mutation over HTTP with Host but no Origin/Referer/Sec-Fetch-Site is rejected
         let mut h = HeaderMap::new();
         h.insert(http::header::HOST, "relayarr.local:8791".parse().unwrap());

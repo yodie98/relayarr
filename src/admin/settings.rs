@@ -330,6 +330,12 @@ pub(super) async fn ep_change_password(
         Ok(x) => x,
         Err(r) => return r,
     };
+    if principal.starts_with("apikey") {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "API keys cannot change the admin password",
+        );
+    }
     if let Some(env_var) = rt.env_managed.get("admin.password_hash") {
         return json_err(
             StatusCode::BAD_REQUEST,
@@ -339,14 +345,8 @@ pub(super) async fn ep_change_password(
         );
     }
     let val = serde_json::from_slice::<Value>(&body).unwrap_or_else(|_| json!({}));
-    let current = val
-        .get("current_password")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let new_pw = val
-        .get("new_password")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let current = val.get("current_password").and_then(|v| v.as_str());
+    let new_pw = val.get("new_password").and_then(|v| v.as_str());
 
     let peer_addr = extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
     if state.login_limiter.is_limited(peer_addr, &headers) {
@@ -364,17 +364,27 @@ pub(super) async fn ep_change_password(
 
     let mut cfg = admin_lock.write().await;
     let initial_password = cfg.password_hash.is_empty();
-    if !initial_password && !verify_password(current, &cfg.password_hash) {
-        state.login_limiter.record_failure(peer_addr, &headers);
-        return json_err(StatusCode::UNAUTHORIZED, "current password incorrect");
+    if !initial_password {
+        let valid_current = match current.filter(|s| !s.is_empty()) {
+            Some(c) => {
+                crate::auth::verify_password_async(c.to_string(), cfg.password_hash.clone()).await
+            }
+            None => false,
+        };
+        if !valid_current {
+            state.login_limiter.record_failure(peer_addr, &headers);
+            return json_err(StatusCode::UNAUTHORIZED, "current password incorrect");
+        }
     }
-    if new_pw.len() < 8 || new_pw.len() > 256 {
+    let Some(new_pw) = new_pw.filter(|s| (8..=256).contains(&s.len())) else {
         return json_err(
             StatusCode::BAD_REQUEST,
             "new password must be 8–256 characters",
         );
-    }
-    let new_hash = hash_password(new_pw);
+    };
+    let Ok(new_hash) = crate::auth::hash_password_async(new_pw.to_string()).await else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "password hashing failed");
+    };
     let new_epoch = cfg.session_epoch + 1;
     let exclude: Vec<&str> = rt.env_managed.keys().map(String::as_str).collect();
     if let Err(e) = rt.settings_store.update_excluding(
@@ -523,7 +533,6 @@ pub(super) async fn ep_settings_test(
     let service = val.get("service").and_then(|v| v.as_str()).unwrap_or("");
 
     if service == "seerr" {
-        let client = build_http_client(8.0);
         let (saved_base, saved_key, _) = seerr_cfg(rt);
         let supplied_base = val
             .get("url")
@@ -590,6 +599,16 @@ pub(super) async fn ep_settings_test(
             )
                 .into_response();
         }
+        let client = match crate::util::build_outbound_http_client(&base, 8.0).await {
+            Ok(c) => c,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "ok": false, "status": 0, "error": e })),
+                )
+                    .into_response();
+            }
+        };
         match client
             .get(format!("{base}/api/v1/settings/radarr"))
             .header("x-api-key", &key)
