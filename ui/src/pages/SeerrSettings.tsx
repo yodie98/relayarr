@@ -358,10 +358,10 @@ export function SeerrSection({ view, onSaved }: { view: any; onSaved: () => void
             <p className="mb-3 text-sm text-warning">{String(servers.error)}</p>
           )}
           {loadingServers && !servers ? (
-            <div className="flex flex-col gap-2">
-              <Skeleton className="h-16 w-full rounded-lg" />
-              <Skeleton className="h-16 w-full rounded-lg" />
-              <Skeleton className="h-16 w-full rounded-lg" />
+            <div className="divide-y overflow-hidden rounded-lg border" aria-busy="true" aria-label="Loading Seerr servers">
+              <div className="p-3"><Skeleton className="h-12 w-full rounded-lg" /></div>
+              <div className="p-3"><Skeleton className="h-12 w-full rounded-lg" /></div>
+              <div className="p-3"><Skeleton className="h-12 w-full rounded-lg" /></div>
             </div>
           ) : (
             <div className="divide-y overflow-hidden rounded-lg border">

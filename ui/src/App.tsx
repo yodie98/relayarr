@@ -264,7 +264,14 @@ export default function App() {
       </main>
     );
   }
-  if (!session) return <main className="flex min-h-screen items-center justify-center"><p className="text-muted-foreground">Loading…</p></main>;
+  if (!session) {
+    return (
+      <main className="flex min-h-screen flex-col items-center justify-center gap-3 p-4" aria-busy="true" aria-label="Loading session">
+        <RelayarrLogo className="size-8 animate-pulse" />
+        <Skeleton className="h-3 w-24 rounded-md" />
+      </main>
+    );
+  }
   if (!session.authenticated)
     return (
       <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
@@ -366,7 +373,7 @@ export default function App() {
               the whole shell here remounted the sidebar on every tab switch, resetting
               --sidebar-width to the 16rem default before the saved width re-applied. */}
           <PanelErrorBoundary key={tab}>
-            <Suspense fallback={<div className="flex flex-col gap-4"><Skeleton className="h-24 w-full rounded-xl" /><Skeleton className="h-64 w-full rounded-xl" /></div>}>
+            <Suspense fallback={<div className="flex flex-col gap-4" aria-busy="true" aria-label="Loading page"><Skeleton className="h-12 w-full rounded-xl" /><Skeleton className="h-64 w-full rounded-xl" /></div>}>
             {tab === "status" && (
               <StatusPage
                 onNavigate={(t) => navigate({ tab: t as TabId })}

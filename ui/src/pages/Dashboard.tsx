@@ -235,10 +235,10 @@ export function StatusPage({ onNavigate, onOpenService, onTestTitle }: {
         </CardHeader>
         <CardContent>
           {recentRequests === null ? (
-            <div className="flex flex-col gap-2">
-              <Skeleton className="h-14 w-full" />
-              <Skeleton className="h-14 w-full" />
-              <Skeleton className="h-14 w-full" />
+            <div className="flex flex-col gap-2" aria-busy="true" aria-label="Loading recent requests">
+              <Skeleton className="h-14 w-full rounded-lg" />
+              <Skeleton className="h-14 w-full rounded-lg" />
+              <Skeleton className="h-14 w-full rounded-lg" />
             </div>
           ) : recentRequests.length === 0 ? (
             <p className="text-sm text-muted-foreground">No requests recorded yet.</p>

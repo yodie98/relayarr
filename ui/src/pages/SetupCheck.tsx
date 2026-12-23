@@ -181,7 +181,7 @@ export function SetupCheckPanel({ onJump }: { onJump?: (section: string) => void
 
 
         {checks === null && !error ? (
-          <div className="flex flex-col gap-2" aria-label="Running checks">
+          <div className="flex flex-col gap-2" aria-busy="true" aria-label="Running checks">
             {GROUPS.map((g) => <Skeleton key={g.id} className="h-16 w-full rounded-lg" />)}
           </div>
         ) : (
