@@ -491,7 +491,7 @@ export function SettingsPage({ initialSection, initialService, initialAdminTab, 
   initialAdminTab?: string;
   onRouteChange?: (section: string, service: string, adminTab?: string) => void;
 } = {}) {
-  const [view, setView] = useState<any>(null);
+  const [view, setView] = useState<any>(() => api.peek.settings());
   const [error, setError] = useState<string | null>(null);
   const [section, setSection] = useState(initialSection || "status");
   const [service, setService] = useState(initialService || "seerr");
@@ -517,21 +517,18 @@ export function SettingsPage({ initialSection, initialService, initialAdminTab, 
   }
   useEffect(() => { load(); }, []);
 
-  if (error) return <p className="text-destructive">{error}</p>;
-  if (!view) {
-    return (
-      <div className="flex flex-col gap-4" aria-busy="true" aria-label="Loading settings">
-        <Skeleton className="h-10 w-full max-w-2xl rounded-lg" />
-        <Skeleton className="h-64 w-full rounded-xl" />
-      </div>
-    );
-  }
+  if (error && !view) return <p className="text-destructive">{error}</p>;
 
   const isService = service in SERVICES;
+  const viewSkeleton = (
+    <div className="flex flex-col gap-4" aria-busy="true" aria-label="Loading settings">
+      <Skeleton className="h-64 w-full rounded-xl" />
+    </div>
+  );
 
   return (
     <div className="flex flex-col gap-6">
-      {view.load_error && (
+      {view?.load_error && (
         <Alert variant="destructive">
           <AlertTitle>Settings file could not be parsed</AlertTitle>
           <AlertDescription>settings.json could not be parsed; running on environment defaults.</AlertDescription>
@@ -580,19 +577,23 @@ export function SettingsPage({ initialSection, initialService, initialAdminTab, 
                   );
                 })}
               </div>
-              {service === "seerr" && <SeerrSection view={view} onSaved={load} />}
-              {isService && (
+              {!view ? viewSkeleton : (
                 <>
-                  <ServiceCard name={service} view={view.services?.[service]} envManaged={view.env_managed || {}} savedRoots={view.roots?.[service] || []} effectiveRoots={view.roots_effective?.[service] || []} onSaved={load} />
-                  {(service === "radarr" || service === "sonarr" || service === "tautulli") && (
-                    <ApiActionsCard service={service} />
+                  {service === "seerr" && <SeerrSection view={view} onSaved={load} />}
+                  {isService && (
+                    <>
+                      <ServiceCard name={service} view={view.services?.[service]} envManaged={view.env_managed || {}} savedRoots={view.roots?.[service] || []} effectiveRoots={view.roots_effective?.[service] || []} onSaved={load} />
+                      {(service === "radarr" || service === "sonarr" || service === "tautulli") && (
+                        <ApiActionsCard service={service} />
+                      )}
+                    </>
                   )}
                 </>
               )}
             </>
           )}
 
-          {section === "notifications" && <NotificationsSection view={view} onSaved={load} />}
+          {section === "notifications" && (!view ? viewSkeleton : <NotificationsSection view={view} onSaved={load} />)}
 
           {section === "logs" && (
             <Card>
@@ -622,10 +623,14 @@ export function SettingsPage({ initialSection, initialService, initialAdminTab, 
                   </Button>
                 ))}
               </div>
-              {adminTab === "network" && <AppUrlCard view={view} onSaved={load} />}
-              {adminTab === "api" && <ApiSettingsSection view={view} />}
-              {adminTab === "mcp" && <McpSettingsSection view={view} onSaved={load} />}
-              {adminTab === "oidc" && <AuthSettingsSection view={view} onSaved={load} />}
+              {!view ? viewSkeleton : (
+                <>
+                  {adminTab === "network" && <AppUrlCard view={view} onSaved={load} />}
+                  {adminTab === "api" && <ApiSettingsSection view={view} />}
+                  {adminTab === "mcp" && <McpSettingsSection view={view} onSaved={load} />}
+                  {adminTab === "oidc" && <AuthSettingsSection view={view} onSaved={load} />}
+                </>
+              )}
             </>
           )}
         </div>
