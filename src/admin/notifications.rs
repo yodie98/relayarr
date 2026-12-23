@@ -115,6 +115,22 @@ pub(super) async fn ep_profiles(
     let Some((url, key)) = pair else {
         return Json(json!({ "profiles": [], "partial": true })).into_response();
     };
+    let now = now_secs();
+    {
+        let guard = active.caches.profile_names.lock().unwrap();
+        if let Some((at, map)) = guard.get(service) {
+            if now - at < 300.0 && !map.is_empty() {
+                let mut pairs: Vec<(i64, String)> =
+                    map.iter().map(|(&id, name)| (id, name.clone())).collect();
+                pairs.sort_by_key(|(id, _)| *id);
+                let profiles: Vec<Value> = pairs
+                    .into_iter()
+                    .map(|(id, name)| json!({ "id": id, "name": name }))
+                    .collect();
+                return Json(json!({ "profiles": profiles })).into_response();
+            }
+        }
+    }
     let client = match build_service_http_client(url, 8.0) {
         Ok(client) => client,
         Err(_) => return Json(json!({ "profiles": [], "partial": true })).into_response(),
@@ -127,10 +143,25 @@ pub(super) async fn ep_profiles(
     {
         if r.status().as_u16() == 200 {
             if let Ok(Value::Array(arr)) = r.json::<Value>().await {
+                let mut pmap = HashMap::new();
                 let profiles: Vec<Value> = arr
                     .into_iter()
-                    .map(|p| json!({ "id": p.get("id"), "name": p.get("name") }))
+                    .map(|p| {
+                        if let (Some(id), Some(name)) = (
+                            as_strict_i64(p.get("id")),
+                            p.get("name")
+                                .and_then(|v| v.as_str())
+                                .filter(|s| !s.is_empty()),
+                        ) {
+                            pmap.insert(id, name.to_string());
+                        }
+                        json!({ "id": p.get("id"), "name": p.get("name") })
+                    })
                     .collect();
+                if !pmap.is_empty() {
+                    let mut guard = active.caches.profile_names.lock().unwrap();
+                    guard.insert(service.to_string(), (now, pmap));
+                }
                 return Json(json!({ "profiles": profiles })).into_response();
             }
         }

@@ -219,8 +219,25 @@ struct AuditRow {
     context: Option<String>,
 }
 
+pub struct AuditEnrichPatch {
+    pub id: i64,
+    pub title: Option<String>,
+    pub tmdb_id: Option<i64>,
+    pub tvdb_id: Option<i64>,
+    pub seasons: Option<Vec<i64>>,
+    pub profile_submitted: Option<String>,
+    pub profile_applied: Option<String>,
+    pub poster_url: Option<String>,
+    pub year: Option<i64>,
+    pub requested_by: Option<String>,
+    pub seerr_request_id: Option<i64>,
+    pub seerr_user_url: Option<String>,
+    pub arr_id: Option<i64>,
+}
+
 enum AuditMsg {
     Record(Box<AuditRow>),
+    UpdateEnrich(Box<AuditEnrichPatch>),
     Flush(std::sync::mpsc::SyncSender<()>),
 }
 
@@ -292,6 +309,12 @@ impl AuditLog {
             ("profile_applied", "TEXT"),
             ("upgraded", "INTEGER"),
             ("context", "TEXT"),
+            ("poster_url", "TEXT"),
+            ("year", "INTEGER"),
+            ("requested_by", "TEXT"),
+            ("seerr_request_id", "INTEGER"),
+            ("seerr_user_url", "TEXT"),
+            ("arr_id", "INTEGER"),
         ] {
             if !existing_cols.contains(col) {
                 db.execute(&format!("ALTER TABLE audit ADD COLUMN {col} {typ}"), [])
@@ -385,10 +408,65 @@ impl AuditLog {
                         }
                     }
                 }
+                AuditMsg::UpdateEnrich(patch) => {
+                    let seasons_str = patch.seasons.and_then(|mut nums| {
+                        nums.retain(|&v| v >= 0);
+                        nums.sort_unstable();
+                        nums.dedup();
+                        if nums.is_empty() {
+                            None
+                        } else {
+                            Some(
+                                nums.into_iter()
+                                    .map(|n| n.to_string())
+                                    .collect::<Vec<_>>()
+                                    .join(","),
+                            )
+                        }
+                    });
+                    let _ = db.execute(
+                        "UPDATE audit SET \
+                         title = CASE WHEN (title IS NULL OR title = '') AND ?1 IS NOT NULL THEN ?1 ELSE title END, \
+                         tmdb_id = COALESCE(tmdb_id, ?2), \
+                         tvdb_id = COALESCE(tvdb_id, ?3), \
+                         seasons = CASE WHEN (seasons IS NULL OR seasons = '') AND ?4 IS NOT NULL THEN ?4 ELSE seasons END, \
+                         profile_submitted = CASE WHEN (profile_submitted IS NULL OR profile_submitted = '' OR profile_submitted LIKE '#%') AND ?5 IS NOT NULL THEN ?5 ELSE profile_submitted END, \
+                         profile_applied = CASE WHEN (profile_applied IS NULL OR profile_applied = '' OR profile_applied LIKE '#%') AND ?6 IS NOT NULL THEN ?6 ELSE profile_applied END, \
+                         poster_url = COALESCE(poster_url, ?7), \
+                         year = COALESCE(year, ?8), \
+                         requested_by = COALESCE(requested_by, ?9), \
+                         seerr_request_id = COALESCE(seerr_request_id, ?10), \
+                         seerr_user_url = COALESCE(seerr_user_url, ?11), \
+                         arr_id = COALESCE(arr_id, ?12) \
+                         WHERE id = ?13",
+                        rusqlite::params![
+                            patch.title,
+                            patch.tmdb_id,
+                            patch.tvdb_id,
+                            seasons_str,
+                            patch.profile_submitted,
+                            patch.profile_applied,
+                            patch.poster_url,
+                            patch.year,
+                            patch.requested_by,
+                            patch.seerr_request_id,
+                            patch.seerr_user_url,
+                            patch.arr_id,
+                            patch.id,
+                        ],
+                    );
+                }
                 AuditMsg::Flush(ack) => {
                     let _ = ack.send(());
                 }
             }
+        }
+    }
+
+    /// Persist enriched metadata onto an existing audit row asynchronously.
+    pub fn update_enrichment(&self, patch: AuditEnrichPatch) {
+        if let Some(ref tx) = self.tx {
+            let _ = tx.try_send(AuditMsg::UpdateEnrich(Box::new(patch)));
         }
     }
 
@@ -583,50 +661,79 @@ impl AuditLog {
 
         let db = self.read_conn.lock().unwrap();
         let sql = format!(
-            "SELECT ts,kind,route,method,caller,key_fp,reason,status,title,tmdb_id,tvdb_id,seasons,\
-             rule_id,rule_name,profile_submitted,profile_applied,upgraded,context FROM audit{where_sql} \
+            "SELECT id,ts,kind,route,method,caller,key_fp,reason,status,title,tmdb_id,tvdb_id,seasons,\
+             rule_id,rule_name,profile_submitted,profile_applied,upgraded,context,\
+             poster_url,year,requested_by,seerr_request_id,seerr_user_url,arr_id FROM audit{where_sql} \
              ORDER BY id DESC LIMIT ? OFFSET ?"
         );
         let Ok(mut stmt) = db.prepare(&sql) else {
             return Vec::new();
         };
         let Ok(rows) = stmt.query_map(params_from_iter(params.iter()), |r| {
-            let seasons_raw: Option<String> = r.get(11)?;
+            let seasons_raw: Option<String> = r.get(12)?;
             let seasons: Vec<i64> = seasons_raw
                 .unwrap_or_default()
                 .split(',')
                 .filter_map(|s| s.trim().parse::<i64>().ok())
                 .collect();
-            let upgraded_raw: Option<i64> = r.get(16)?;
+            let upgraded_raw: Option<i64> = r.get(17)?;
             let upgraded: Value = match upgraded_raw {
                 None => Value::Null,
                 Some(v) => Value::Bool(v != 0),
             };
-            let context_raw: Option<String> = r.get(17)?;
+            let context_raw: Option<String> = r.get(18)?;
             let context = context_raw
                 .and_then(|s| serde_json::from_str::<Value>(&s).ok())
                 .filter(|v| v.is_object())
                 .unwrap_or(Value::Null);
-            Ok(json!({
-                "ts": r.get::<_, f64>(0)?,
-                "kind": r.get::<_, String>(1)?,
-                "route": r.get::<_, String>(2)?,
-                "method": r.get::<_, String>(3)?,
-                "caller": r.get::<_, String>(4)?,
-                "key_fp": r.get::<_, String>(5)?,
-                "reason": r.get::<_, String>(6)?,
-                "status": r.get::<_, i64>(7)?,
-                "title": r.get::<_, Option<String>>(8)?,
-                "tmdb_id": r.get::<_, Option<i64>>(9)?,
-                "tvdb_id": r.get::<_, Option<i64>>(10)?,
+            let poster_url: Option<String> = r.get(19)?;
+            let year: Option<i64> = r.get(20)?;
+            let requested_by: Option<String> = r.get(21)?;
+            let seerr_request_id: Option<i64> = r.get(22)?;
+            let seerr_user_url: Option<String> = r.get(23)?;
+            let arr_id: Option<i64> = r.get(24)?;
+            let mut obj = json!({
+                "id": r.get::<_, i64>(0)?,
+                "ts": r.get::<_, f64>(1)?,
+                "kind": r.get::<_, String>(2)?,
+                "route": r.get::<_, String>(3)?,
+                "method": r.get::<_, String>(4)?,
+                "caller": r.get::<_, String>(5)?,
+                "key_fp": r.get::<_, String>(6)?,
+                "reason": r.get::<_, String>(7)?,
+                "status": r.get::<_, i64>(8)?,
+                "title": r.get::<_, Option<String>>(9)?,
+                "tmdb_id": r.get::<_, Option<i64>>(10)?,
+                "tvdb_id": r.get::<_, Option<i64>>(11)?,
                 "seasons": seasons,
-                "rule_id": r.get::<_, Option<String>>(12)?,
-                "rule_name": r.get::<_, Option<String>>(13)?,
-                "profile_submitted": r.get::<_, Option<String>>(14)?,
-                "profile_applied": r.get::<_, Option<String>>(15)?,
+                "rule_id": r.get::<_, Option<String>>(13)?,
+                "rule_name": r.get::<_, Option<String>>(14)?,
+                "profile_submitted": r.get::<_, Option<String>>(15)?,
+                "profile_applied": r.get::<_, Option<String>>(16)?,
                 "upgraded": upgraded,
                 "context": context,
-            }))
+            });
+            if let Some(m) = obj.as_object_mut() {
+                if let Some(p) = poster_url.filter(|s| !s.is_empty()) {
+                    m.insert("poster_url".into(), Value::String(p));
+                }
+                if let Some(y) = year {
+                    m.insert("year".into(), json!(y));
+                }
+                if let Some(rb) = requested_by.filter(|s| !s.is_empty()) {
+                    m.insert("requested_by".into(), Value::String(rb));
+                }
+                if let Some(rid) = seerr_request_id {
+                    m.insert("seerr_request_id".into(), json!(rid));
+                }
+                if let Some(su) = seerr_user_url.filter(|s| !s.is_empty()) {
+                    m.insert("seerr_user_url".into(), Value::String(su));
+                }
+                if let Some(aid) = arr_id {
+                    m.insert("arr_id".into(), json!(aid));
+                }
+            }
+            Ok(obj)
         }) else {
             return Vec::new();
         };
@@ -822,5 +929,32 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(audit.count_filtered(&search_q), 1);
+
+        let id = audit.query(&search_q)[0]["id"].as_i64().unwrap();
+        audit.update_enrichment(AuditEnrichPatch {
+            id,
+            title: None,
+            tmdb_id: Some(603),
+            tvdb_id: None,
+            seasons: None,
+            profile_submitted: None,
+            profile_applied: Some("Ultra-HD".into()),
+            poster_url: Some("https://image.tmdb.org/t/p/w500/poster.jpg".into()),
+            year: Some(1999),
+            requested_by: Some("alice".into()),
+            seerr_request_id: Some(42),
+            seerr_user_url: Some("https://seerr.example/users/7".into()),
+            arr_id: Some(12),
+        });
+        let enriched = audit.query(&search_q);
+        assert_eq!(
+            enriched[0]["poster_url"],
+            "https://image.tmdb.org/t/p/w500/poster.jpg"
+        );
+        assert_eq!(enriched[0]["year"], 1999);
+        assert_eq!(enriched[0]["requested_by"], "alice");
+        assert_eq!(enriched[0]["seerr_request_id"], 42);
+        assert_eq!(enriched[0]["profile_applied"], "Ultra-HD");
+        assert_eq!(enriched[0]["arr_id"], 12);
     }
 }

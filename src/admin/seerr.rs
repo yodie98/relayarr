@@ -235,54 +235,66 @@ pub(super) async fn seerr_enrollment_checks(
             .map(|svc| seerr_enrollment_row(svc, false, "Seerr API key could not list servers"))
             .collect();
     }
-    let client = SeerrAdminClient::new(seerr_url, seerr_key, 8.0);
-    let mut out = Vec::with_capacity(services.len());
-    for svc in services {
+    let client = Arc::new(SeerrAdminClient::new(seerr_url, seerr_key, 8.0));
+    let mut set = tokio::task::JoinSet::new();
+    for (idx, &svc) in services.iter().enumerate() {
+        let svc_owned = svc.to_string();
         let target = match seerr_target(rt, headers, uri, svc) {
             Ok(t) => t,
             Err(msg) => {
-                out.push(seerr_enrollment_row(svc, false, &msg));
+                set.spawn(async move { (idx, seerr_enrollment_row(&svc_owned, false, &msg)) });
                 continue;
             }
         };
-        let listed = if *svc == "tautulli" {
-            client
-                .get_tautulli()
-                .await
-                .map(|v| vec![v])
-                .map_err(|e| e.message)
-        } else if *svc == "sonarr" {
-            client
-                .list_sonarr()
-                .await
-                .map(|v| match v {
-                    Value::Array(rows) => rows,
-                    _ => Vec::new(),
-                })
-                .map_err(|e| e.message)
-        } else {
-            client
-                .list_radarr()
-                .await
-                .map(|v| match v {
-                    Value::Array(rows) => rows,
-                    _ => Vec::new(),
-                })
-                .map_err(|e| e.message)
-        };
-        match listed {
-            Err(msg) => out.push(seerr_enrollment_row(
-                svc,
-                false,
-                &msg.chars().take(200).collect::<String>(),
-            )),
-            Ok(entries) => {
-                let (ok, detail) = describe_seerr_enrollment(svc, &entries, &target);
-                out.push(seerr_enrollment_row(svc, ok, &detail));
-            }
+        let client = Arc::clone(&client);
+        set.spawn(async move {
+            let listed = if svc_owned == "tautulli" {
+                client
+                    .get_tautulli()
+                    .await
+                    .map(|v| vec![v])
+                    .map_err(|e| e.message)
+            } else if svc_owned == "sonarr" {
+                client
+                    .list_sonarr()
+                    .await
+                    .map(|v| match v {
+                        Value::Array(rows) => rows,
+                        _ => Vec::new(),
+                    })
+                    .map_err(|e| e.message)
+            } else {
+                client
+                    .list_radarr()
+                    .await
+                    .map(|v| match v {
+                        Value::Array(rows) => rows,
+                        _ => Vec::new(),
+                    })
+                    .map_err(|e| e.message)
+            };
+            let row = match listed {
+                Err(msg) => seerr_enrollment_row(
+                    &svc_owned,
+                    false,
+                    &msg.chars().take(200).collect::<String>(),
+                ),
+                Ok(entries) => {
+                    let (ok, detail) = describe_seerr_enrollment(&svc_owned, &entries, &target);
+                    seerr_enrollment_row(&svc_owned, ok, &detail)
+                }
+            };
+            (idx, row)
+        });
+    }
+    let mut indexed: Vec<(usize, Value)> = Vec::with_capacity(services.len());
+    while let Some(res) = set.join_next().await {
+        if let Ok(pair) = res {
+            indexed.push(pair);
         }
     }
-    out
+    indexed.sort_by_key(|(idx, _)| *idx);
+    indexed.into_iter().map(|(_, row)| row).collect()
 }
 
 pub(super) fn entry_matches(entry: &Value, target: &SeerrTarget) -> bool {
@@ -471,7 +483,12 @@ pub(super) async fn ep_seerr_servers(
         return Json(out).into_response();
     }
     let client = SeerrAdminClient::new(&url, &key, 10.0);
-    out["services"]["radarr"] = match client.list_radarr().await {
+    let (radarr_res, sonarr_res, tautulli_res) = tokio::join!(
+        client.list_radarr(),
+        client.list_sonarr(),
+        client.get_tautulli(),
+    );
+    out["services"]["radarr"] = match radarr_res {
         Ok(Value::Array(arr)) => {
             json!({ "entries": arr.iter().map(|e| entry_summary(e, &t_radarr)).collect::<Vec<_>>() })
         }
@@ -480,7 +497,7 @@ pub(super) async fn ep_seerr_servers(
             json!({ "entries": [], "error": format!("SeerrApiError: {}", e.message).chars().take(200).collect::<String>() })
         }
     };
-    out["services"]["sonarr"] = match client.list_sonarr().await {
+    out["services"]["sonarr"] = match sonarr_res {
         Ok(Value::Array(arr)) => {
             json!({ "entries": arr.iter().map(|e| entry_summary(e, &t_sonarr)).collect::<Vec<_>>() })
         }
@@ -489,7 +506,7 @@ pub(super) async fn ep_seerr_servers(
             json!({ "entries": [], "error": format!("SeerrApiError: {}", e.message).chars().take(200).collect::<String>() })
         }
     };
-    out["services"]["tautulli"] = match client.get_tautulli().await {
+    out["services"]["tautulli"] = match tautulli_res {
         Ok(entry)
             if entry
                 .get("hostname")

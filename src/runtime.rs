@@ -5,6 +5,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use arc_swap::ArcSwap;
@@ -40,6 +41,7 @@ type ExtProfileMap = HashMap<(String, i64), (f64, Option<i64>)>;
 pub struct AdminCaches {
     pub tmdb_details: Mutex<TmdbDetailMap>,
     pub seerr_requests: Mutex<(f64, String, Vec<Value>)>,
+    pub seerr_refreshing: AtomicBool,
     pub arr_items: Mutex<HashMap<(String, i64), (f64, Value)>>,
     pub profile_names: Mutex<ProfileNameMap>,
     pub arr_ext_profiles: Mutex<ExtProfileMap>,
@@ -109,7 +111,30 @@ impl GatewayState {
             Some(Arc::clone(&prev.runtime.rules_store)),
             prev.runtime.audit.clone(),
         )?;
-        let next = Arc::new(build_active_gateway(Arc::new(rt))?);
+        // Preserve in-memory admin caches across hot-reload, invalidating only
+        // service-specific entries whose upstream URL changed.
+        let radarr_changed = prev.runtime.radarr.as_ref().map(|c| &c.upstream_url)
+            != rt.radarr.as_ref().map(|c| &c.upstream_url);
+        let sonarr_changed = prev.runtime.sonarr.as_ref().map(|c| &c.upstream_url)
+            != rt.sonarr.as_ref().map(|c| &c.upstream_url);
+        if radarr_changed || sonarr_changed {
+            let mut pn = prev.caches.profile_names.lock().unwrap();
+            let mut ai = prev.caches.arr_items.lock().unwrap();
+            let mut ae = prev.caches.arr_ext_profiles.lock().unwrap();
+            if radarr_changed {
+                pn.remove("radarr");
+                ai.retain(|(s, _), _| s != "radarr");
+                ae.retain(|(s, _), _| s != "radarr");
+            }
+            if sonarr_changed {
+                pn.remove("sonarr");
+                ai.retain(|(s, _), _| s != "sonarr");
+                ae.retain(|(s, _), _| s != "sonarr");
+            }
+        }
+        let mut next = build_active_gateway(Arc::new(rt))?;
+        next.caches = Arc::clone(&prev.caches);
+        let next = Arc::new(next);
         self.active.store(Arc::clone(&next));
         Ok(next)
     }
