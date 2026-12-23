@@ -25,6 +25,7 @@ import {
 } from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import { OIDC_PROVIDERS, resolveProvider } from "@/oidcProviders";
 import { cn } from "@/lib/utils";
 import { api } from "@/api";
@@ -37,6 +38,7 @@ export function AuthSettingsSection({ view, onSaved }: { view: any; onSaved: () 
     client_id: envManaged["admin.oidc_client_id"],
     audience: envManaged["admin.oidc_audience"],
     provider: envManaged["admin.oidc_provider"],
+    auto_redirect: envManaged["admin.oidc_auto_redirect"],
     allowed_users: envManaged["admin.oidc_allowed_users"],
     allowed_groups: envManaged["admin.oidc_allowed_groups"],
   };
@@ -45,14 +47,18 @@ export function AuthSettingsSection({ view, onSaved }: { view: any; onSaved: () 
     oidcEnv.issuer && oidcEnv.client_id && oidcEnv.audience && oidcEnv.provider && oidcEnv.allowed_users && oidcEnv.allowed_groups
   );
   const pwEnvVar = envManaged["admin.password_hash"];
+  const pwAuthEnvVar = envManaged["admin.password_disabled"];
   const appBase = String(view?.app?.effective_url || view?.app?.url || "").trim().replace(/\/+$/, "").replace(/\/mcp$/, "") || window.location.origin;
   const redirectUri = `${appBase}/admin/ui/`;
 
   const [provider, setProvider] = useState("generic");
   const [oidc, setOidc] = useState({ issuer: "", client_id: "", audience: "", allowed_users: "", allowed_groups: "" });
   const [savingOidc, setSavingOidc] = useState(false);
+  const [savingAutoRedirect, setSavingAutoRedirect] = useState(false);
+  const [savingPwToggle, setSavingPwToggle] = useState(false);
   const [copiedRedirect, setCopiedRedirect] = useState(false);
   const [disableOpen, setDisableOpen] = useState(false);
+  const [disablePwOpen, setDisablePwOpen] = useState(false);
 
   const [pwOpen, setPwOpen] = useState(false);
   const [pw, setPw] = useState({ current: "", next: "", confirm: "" });
@@ -70,6 +76,10 @@ export function AuthSettingsSection({ view, onSaved }: { view: any; onSaved: () 
   }, [view]);
 
   const oidcEnabled = Boolean(admin.oidc_issuer && admin.oidc_client_id);
+  const forwardAuthEnabled = Boolean(admin.forwardauth_enabled);
+  const passwordDisabled = Boolean(admin.password_disabled);
+  const oidcAutoRedirect = Boolean(admin.oidc_auto_redirect);
+  const hasAlternativeInteractiveAuth = oidcEnabled || forwardAuthEnabled;
   const activeProvider = resolveProvider(provider, oidc.issuer);
 
   function pickProvider(id: string) {
@@ -134,6 +144,33 @@ export function AuthSettingsSection({ view, onSaved }: { view: any; onSaved: () 
       toast.error(String(err));
     } finally {
       setSavingOidc(false);
+    }
+  }
+
+  async function toggleAutoRedirect(enabled: boolean) {
+    setSavingAutoRedirect(true);
+    try {
+      await api.saveSettings({ admin: { oidc_auto_redirect: enabled } });
+      toast.success(enabled ? "OIDC auto-redirect enabled" : "OIDC auto-redirect disabled");
+      onSaved();
+    } catch (err) {
+      toast.error(String(err));
+    } finally {
+      setSavingAutoRedirect(false);
+    }
+  }
+
+  async function setPasswordDisabled(disabled: boolean) {
+    setSavingPwToggle(true);
+    try {
+      await api.saveSettings({ admin: { password_disabled: disabled } });
+      setDisablePwOpen(false);
+      toast.success(disabled ? "Local password sign-in disabled" : "Local password sign-in enabled");
+      onSaved();
+    } catch (err) {
+      toast.error(String(err));
+    } finally {
+      setSavingPwToggle(false);
     }
   }
 
@@ -205,6 +242,8 @@ export function AuthSettingsSection({ view, onSaved }: { view: any; onSaved: () 
               variant="ghost"
               size="sm"
               className="text-destructive hover:text-destructive"
+              disabled={passwordDisabled && !forwardAuthEnabled}
+              title={passwordDisabled && !forwardAuthEnabled ? "Re-enable local password sign-in before disabling OIDC" : undefined}
               onClick={() => setDisableOpen(true)}
             >
               <Trash2 className="size-3.5" /> Disable
@@ -372,44 +411,99 @@ export function AuthSettingsSection({ view, onSaved }: { view: any; onSaved: () 
               </Button>
             </div>
           </form>
+
+          <div className="mt-5 flex items-center justify-between gap-4 rounded-lg border bg-muted/20 px-4 py-3">
+            <div className="space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-medium">Auto-redirect to provider</span>
+                {oidcEnv.auto_redirect && (
+                  <Badge variant="secondary" className="font-mono text-[10px]">
+                    Managed by {oidcEnv.auto_redirect}
+                  </Badge>
+                )}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Send unauthenticated visitors straight to {activeProvider.label} when sign-in is required.
+                Append <code className="font-mono">?local=1</code> to reach the local password form when enabled.
+              </p>
+            </div>
+            <Switch
+              aria-label="Auto-redirect to OIDC provider"
+              checked={oidcAutoRedirect}
+              disabled={!oidcEnabled || savingAutoRedirect || Boolean(oidcEnv.auto_redirect)}
+              onCheckedChange={toggleAutoRedirect}
+            />
+          </div>
         </CardContent>
       </Card>
 
       {/* Local admin password card */}
       <Card>
-        <CardContent className="flex flex-wrap items-center justify-between gap-4 py-5">
-          <div className="flex items-center gap-3.5">
-            <span className="flex size-10 shrink-0 items-center justify-center rounded-lg border bg-muted/40 text-muted-foreground">
-              <Lock className="size-4" />
-            </span>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-medium text-sm">Local admin password</span>
-                {admin.password_set ? (
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-success/30 bg-success/10 px-2 py-0.5 text-[11px] font-medium text-success">
-                    <span className="size-1.5 rounded-full bg-success" />
-                    Enabled
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1.5 rounded-full border bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
-                    <span className="size-1.5 rounded-full bg-muted-foreground/60" />
-                    Not set
-                  </span>
-                )}
-                {pwEnvVar && <Badge variant="secondary" className="font-mono text-[10px]">Managed by {pwEnvVar}</Badge>}
+        <CardContent className="flex flex-col gap-4 py-5">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3.5">
+              <span className="flex size-10 shrink-0 items-center justify-center rounded-lg border bg-muted/40 text-muted-foreground">
+                <Lock className="size-4" />
+              </span>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-medium text-sm">Local admin password</span>
+                  {admin.password_set && !passwordDisabled ? (
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-success/30 bg-success/10 px-2 py-0.5 text-[11px] font-medium text-success">
+                      <span className="size-1.5 rounded-full bg-success" />
+                      Enabled
+                    </span>
+                  ) : admin.password_set && passwordDisabled ? (
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-[11px] font-medium text-warning">
+                      <span className="size-1.5 rounded-full bg-warning" />
+                      Disabled
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 rounded-full border bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+                      <span className="size-1.5 rounded-full bg-muted-foreground/60" />
+                      Not set
+                    </span>
+                  )}
+                  {pwEnvVar && <Badge variant="secondary" className="font-mono text-[10px]">Managed by {pwEnvVar}</Badge>}
+                  {pwAuthEnvVar && <Badge variant="secondary" className="font-mono text-[10px]">Override: {pwAuthEnvVar}</Badge>}
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  {pwEnvVar
+                    ? `Managed by ${pwEnvVar}. Update the environment variable to change it.`
+                    : passwordDisabled
+                      ? "Password sign-in is disabled (stored password hash is preserved). Set RELAYARR_ADMIN_PASSWORD_AUTH=true to re-enable if locked out."
+                      : admin.password_set
+                        ? "Fallback login alongside OIDC. Changing signs out other sessions."
+                        : "No local password yet. Any signed-in full admin can set the first one."}
+                </p>
               </div>
-              <p className="text-xs text-muted-foreground">
-                {pwEnvVar
-                  ? `Managed by ${pwEnvVar}. Update the environment variable to change it.`
-                  : admin.password_set
-                    ? "Fallback login alongside OIDC. Changing signs out other sessions."
-                    : "No local password yet. Any signed-in full admin can set the first one."}
-              </p>
             </div>
+            <Button type="button" variant="outline" size="sm" disabled={Boolean(pwEnvVar)} onClick={() => setPwOpen(true)}>
+              <KeyRound className="size-3.5" /> {admin.password_set ? "Change password" : "Set password"}
+            </Button>
           </div>
-          <Button type="button" variant="outline" size="sm" disabled={Boolean(pwEnvVar)} onClick={() => setPwOpen(true)}>
-            <KeyRound className="size-3.5" /> {admin.password_set ? "Change password" : "Set password"}
-          </Button>
+
+          {admin.password_set && (
+            <div className="flex items-center justify-between gap-4 rounded-lg border bg-muted/20 px-4 py-3">
+              <div className="space-y-0.5">
+                <span className="text-sm font-medium">Allow password sign-in</span>
+                <p className="text-xs text-muted-foreground">
+                  {hasAlternativeInteractiveAuth
+                    ? "Turn off to require OIDC / SSO only. Recovery: set RELAYARR_ADMIN_PASSWORD_AUTH=true in Compose/env."
+                    : "Configure OIDC or forward-auth before disabling local password sign-in."}
+                </p>
+              </div>
+              <Switch
+                aria-label="Allow password sign-in"
+                checked={!passwordDisabled}
+                disabled={savingPwToggle || Boolean(pwAuthEnvVar) || (!passwordDisabled && !hasAlternativeInteractiveAuth)}
+                onCheckedChange={(checked) => {
+                  if (!checked) setDisablePwOpen(true);
+                  else void setPasswordDisabled(false);
+                }}
+              />
+            </div>
+          )}
         </CardContent>
       </Card>
 
@@ -468,6 +562,29 @@ export function AuthSettingsSection({ view, onSaved }: { view: any; onSaved: () 
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Disable password login confirmation */}
+      <Dialog open={disablePwOpen} onOpenChange={setDisablePwOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Disable local password sign-in?</DialogTitle>
+            <DialogDescription>
+              Local password login will be rejected immediately; sign-in will require OIDC or forward-auth.
+              Your stored password hash is kept on disk so you can recover at any time by adding{" "}
+              <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs text-foreground">
+                RELAYARR_ADMIN_PASSWORD_AUTH=true
+              </code>{" "}
+              to your environment or Compose file (which also pauses OIDC auto-redirect).
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button type="button" variant="outline" size="sm" onClick={() => setDisablePwOpen(false)}>Cancel</Button>
+            <Button type="button" variant="destructive" size="sm" disabled={savingPwToggle} onClick={() => setPasswordDisabled(true)}>
+              {savingPwToggle && <Loader2 className="size-3.5 animate-spin" />} Disable password sign-in
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 

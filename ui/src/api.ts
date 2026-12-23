@@ -4,7 +4,9 @@ export interface SessionInfo {
   principal: string | null;
   methods: {
     password: boolean;
-    oidc: { issuer: string; client_id: string; audience: string; provider?: string } | null;
+    password_disabled?: boolean;
+    password_recovery_override?: boolean;
+    oidc: { issuer: string; client_id: string; audience: string; provider?: string; auto_redirect?: boolean } | null;
     forwardauth: boolean;
     admin_key: boolean;
   };

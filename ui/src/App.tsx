@@ -236,17 +236,30 @@ export default function App() {
     return () => window.removeEventListener("popstate", onPop);
   }, []);
   const [bootError, setBootError] = useState<string | null>(null);
+  const [oidcError, setOidcError] = useState<string | null>(null);
+  const [justLoggedOut, setJustLoggedOut] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
 
   async function refresh() {
     try {
-      setSession(await api.session());
+      const next = await api.session();
+      if (next.authenticated) {
+        setJustLoggedOut(false);
+        setOidcError(null);
+        try {
+          sessionStorage.removeItem("relayarr_oidc_auto_attempted");
+        } catch {
+          /* ignore */
+        }
+      }
+      setSession(next);
     } catch (err) {
       setBootError(String(err));
     }
   }
 
   async function logout() {
+    setJustLoggedOut(true);
     await api.logout();
     await refresh();
   }
@@ -260,17 +273,42 @@ export default function App() {
   useEffect(() => {
     (async () => {
       try {
+        const params = new URLSearchParams(window.location.search);
+        const cbErr = params.get("error");
+        if (cbErr) {
+          const desc = params.get("error_description");
+          setOidcError(desc ? `OIDC sign-in failed: ${desc}` : `OIDC sign-in failed: ${cbErr}`);
+          window.history.replaceState({}, "", window.location.pathname);
+        }
         const initial = await api.session();
-        if (!initial.authenticated && initial.methods.oidc) {
+        if (!initial.authenticated && initial.methods.oidc && !cbErr) {
           let exchanged = false;
           try {
             exchanged = await handleOidcCallback(initial.methods.oidc);
           } catch (err) {
-            setBootError(String(err));
+            setOidcError(err instanceof Error ? err.message : String(err));
           }
           if (exchanged) {
-            await refresh();
+            const after = await api.session();
+            if (!after.authenticated) {
+              setOidcError("OIDC sign-in succeeded at your provider, but this account is not allowed to access Relayarr.");
+            } else {
+              setOidcError(null);
+              try {
+                sessionStorage.removeItem("relayarr_oidc_auto_attempted");
+              } catch {
+                /* ignore */
+              }
+            }
+            setSession(after);
             return;
+          }
+        }
+        if (initial.authenticated) {
+          try {
+            sessionStorage.removeItem("relayarr_oidc_auto_attempted");
+          } catch {
+            /* ignore */
           }
         }
         setSession(initial);
@@ -309,7 +347,7 @@ export default function App() {
   if (!session.authenticated)
     return (
       <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
-        <Login session={session} onLoggedIn={refresh} />
+        <Login session={session} onLoggedIn={refresh} justLoggedOut={justLoggedOut} initialError={oidcError} />
         <Toaster richColors position="bottom-right" mobileOffset={{ left: 16, right: 16, bottom: 16 }} />
       </ThemeProvider>
     );
