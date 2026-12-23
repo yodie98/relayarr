@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.2.18
+
+- **Eager UI bundling & background post-login preloading (#153).** Eagerly bundled `Activity`, `Rules`, `Settings`, and `CommandPalette` into the single immutable JS bundle (~215 kB gzipped) to eliminate first-visit `Suspense` chunk loads; derived per-service `api.peek.rules(service)` from Dashboard's unfiltered `/admin/api/rules` cache; added background post-login warming for `settings`, `rules`, Activity page 1 (matching saved `Show #`), `api-keys`, `actions`, and `profiles`; and wired SWR cache peeks into `ApiSettings` and `ApiActionsCard`.
+
 ## v0.2.17
 
 - **Backend performance & persisted audit enrichment (#148).** Persisted enriched metadata (`poster_url`, `year`, `requested_by`, `seerr_request_id`, `seerr_user_url`, `arr_id`) into `audit.db` asynchronously via the background writer thread so historical Activity pages skip upstream lookups entirely; parallelized cold enrichment lookups (`JoinSet` with 8-way concurrency and shared per-service HTTP clients); preserved `AdminCaches` across `hot_reload()`; added stale-while-revalidate background refresh for Seerr's 60s request cache; parallelized `/admin/api/setup-check` (all service probes + Seerr enrollment checks) and `/admin/api/seerr/servers` with `tokio::join!`; and cached `/admin/api/profiles` via `AdminCaches::profile_names`.
