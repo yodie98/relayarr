@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.2.16
+
+- **Security hardening (#134–#138).** Blocked API key callers (`apikey:*`) from modifying any field under `admin` (including flat `oidc_*` keys) or clearing `gateway` via `PUT /admin/api/settings`; required API key callers to supply a new `api_key` / `backend_key` when changing `seerr.url` or `services.<svc>.url` so stored upstream credentials cannot be redirected; switched the Seerr probe in `/admin/api/setup-check` to `build_outbound_http_client()` (DNS pinning + link-local/unspecified IP blocking); reset `login_limiter` on successful password login; bounded scrypt `r` (`1..=32`) and `p` (`1..=16`) parameters in `verify_password`; and removed unreachable branches in `ep_api_key_rotate_current`.
+- **Audit API pagination & upgrade filtering (#141).** Added filtered `total`, `limit`, and `offset` metadata plus an optional `upgraded` filter (`1`/`true`/`0`/`false`) to `GET /admin/api/audit`.
+- **Activity pagination, `Show #`, and filtering overhaul (#142, #143).** Added a persisted `Show #` page-size selector (`25` / `50` / `100` / `250`), `"Showing X–Y of Z"` status, and numbered pagination (`Prev` / page buttons / `Next`). Switched Activity search to run server-side across full history, added `Upgraded` status and time-range (`24h` / `7d` / `30d`) filters, added `Tautulli` and `Unknown` type options, and added removable active-filter chips with a single `Reset filters` control.
+- **Consistent UI skeletons & loading states (#140).** Eliminated empty-state flashes on Activity and Rules, skipped the 250 ms debounce on initial mount in `AuditTable`, replaced plain loading text in Settings and app boot with skeletons, and standardized container wrapping, radii, and `aria-busy` / `aria-label` attributes across pages.
+- **Dependencies.** Updated `node:22-alpine` digest and UI npm dependencies.
+
 ## v0.2.15
 
 - **Logout revocation & `scrypt` DoS hardening.** `POST /admin/api/auth/logout` now verifies the session cookie signature before recording a revocation, and both the in-memory map and `RevokedSessionStore` are capped at `4096` entries (evicting expired then oldest entries). `scrypt` password hashing/verification runs via `tokio::task::spawn_blocking` behind a 2-permit semaphore, and `ep_login` releases the `admin_lock` read guard before hashing.
