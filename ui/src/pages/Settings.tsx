@@ -363,10 +363,10 @@ function ApiActionsCard({ service }: { service: string }) {
       </CardHeader>
       <CardContent>
         {rows === null ? (
-          <div className="flex flex-col gap-2">
-            <Skeleton className="h-14 w-full" />
-            <Skeleton className="h-14 w-full" />
-            <Skeleton className="h-14 w-full" />
+          <div className="divide-y rounded-lg border" aria-busy="true" aria-label="Loading permissions">
+            <div className="p-3"><Skeleton className="h-12 w-full rounded-lg" /></div>
+            <div className="p-3"><Skeleton className="h-12 w-full rounded-lg" /></div>
+            <div className="p-3"><Skeleton className="h-12 w-full rounded-lg" /></div>
           </div>
         ) : (
           <div className="divide-y rounded-lg border">
@@ -518,7 +518,14 @@ export function SettingsPage({ initialSection, initialService, initialAdminTab, 
   useEffect(() => { load(); }, []);
 
   if (error) return <p className="text-destructive">{error}</p>;
-  if (!view) return <p className="text-muted-foreground">Loading settings…</p>;
+  if (!view) {
+    return (
+      <div className="flex flex-col gap-4" aria-busy="true" aria-label="Loading settings">
+        <Skeleton className="h-10 w-full max-w-2xl rounded-lg" />
+        <Skeleton className="h-64 w-full rounded-xl" />
+      </div>
+    );
+  }
 
   const isService = service in SERVICES;
 

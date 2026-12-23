@@ -32,6 +32,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SearchCombobox } from "@/components/SearchCombobox";
@@ -1085,12 +1086,14 @@ function RulesPanel({ service, initialPreviewId, onCountChange }: { service: "ra
   const [editing, setEditing] = useState<any | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<any | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
 
   async function load() {
+    setLoading(true);
     try {
       const [r, p, s] = await Promise.all([
         api.rules(service),
@@ -1109,6 +1112,8 @@ function RulesPanel({ service, initialPreviewId, onCountChange }: { service: "ra
       setRootFolders(Array.isArray(effRoots) ? effRoots : []);
     } catch (e) {
       toast.error(String(e));
+    } finally {
+      setLoading(false);
     }
   }
   useEffect(() => { load(); }, [service]);
@@ -1217,7 +1222,13 @@ function RulesPanel({ service, initialPreviewId, onCountChange }: { service: "ra
           </div>
         </CardHeader>
         <CardContent>
-          {rules.length === 0 ? (
+          {loading ? (
+            <div className="divide-y rounded-lg border" aria-busy="true" aria-label="Loading rules">
+              <div className="p-3"><Skeleton className="h-10 w-full rounded-lg" /></div>
+              <div className="p-3"><Skeleton className="h-10 w-full rounded-lg" /></div>
+              <div className="p-3"><Skeleton className="h-10 w-full rounded-lg" /></div>
+            </div>
+          ) : rules.length === 0 ? (
             <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed px-4 py-10 text-center">
               <SlidersHorizontal className="size-6 text-muted-foreground" />
               <p className="font-medium">No rules yet</p>

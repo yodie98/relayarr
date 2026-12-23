@@ -5,6 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { api, fmtRelativeTs, fmtTs } from "@/api";
 import { AuditEventDialog, actionLabel, eventIds, formatSeasons } from "@/components/AuditEventDialog";
@@ -32,6 +33,8 @@ export function AuditTable({ presetKind, kindOptions, showCallerFilter = true, p
   const [selectedEvent, setSelectedEvent] = useState<any | null>(null);
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [initialLoading, setInitialLoading] = useState(true);
+  const didMount = useRef(false);
   const [kind, setKind] = useState(presetKind);
   const [method, setMethod] = useState("all");
   const [caller, setCaller] = useState("all");
@@ -56,6 +59,8 @@ export function AuditTable({ presetKind, kindOptions, showCallerFilter = true, p
       setCounts(r.counts || {});
     } catch (e) {
       toast.error(String(e));
+    } finally {
+      setInitialLoading(false);
     }
   }
 
@@ -73,6 +78,11 @@ export function AuditTable({ presetKind, kindOptions, showCallerFilter = true, p
   }
 
   useEffect(() => {
+    if (!didMount.current) {
+      didMount.current = true;
+      void load();
+      return;
+    }
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(load, 250);
     return () => { if (timer.current) clearTimeout(timer.current); };
@@ -142,7 +152,14 @@ export function AuditTable({ presetKind, kindOptions, showCallerFilter = true, p
           Counts: {Object.entries(counts).map(([k, v]) => `${k}=${v}`).join(" · ") || "none yet"}
         </p>
       )}
-      {(activity ? visibleEvents.length === 0 : events.length === 0) ? (
+      {initialLoading ? (
+        <div className="divide-y rounded-lg border" aria-busy="true" aria-label={activity ? "Loading activity" : "Loading audit log"}>
+          <div className="p-3"><Skeleton className="h-12 w-full rounded-lg" /></div>
+          <div className="p-3"><Skeleton className="h-12 w-full rounded-lg" /></div>
+          <div className="p-3"><Skeleton className="h-12 w-full rounded-lg" /></div>
+          <div className="p-3"><Skeleton className="h-12 w-full rounded-lg" /></div>
+        </div>
+      ) : (activity ? visibleEvents.length === 0 : events.length === 0) ? (
         <p className="text-sm text-muted-foreground">
           {filtered ? "No events match these filters." : "No events recorded yet."}
         </p>

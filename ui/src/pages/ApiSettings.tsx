@@ -174,9 +174,9 @@ export function ApiSettingsSection({ view }: { view: any }) {
           )}
 
           {keys === null ? (
-            <div className="flex flex-col gap-2">
-              <Skeleton className="h-12 w-full" />
-              <Skeleton className="h-12 w-full" />
+            <div className="divide-y overflow-hidden rounded-lg border" aria-busy="true" aria-label="Loading API keys">
+              <div className="p-3"><Skeleton className="h-10 w-full rounded-lg" /></div>
+              <div className="p-3"><Skeleton className="h-10 w-full rounded-lg" /></div>
             </div>
           ) : activeKeys.length === 0 ? (
             <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed px-4 py-10 text-center">
