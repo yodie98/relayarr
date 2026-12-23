@@ -247,23 +247,78 @@ pub(super) async fn ep_settings_put(
         );
     }
     if principal.starts_with("apikey") {
-        let modifies_admin_creds = val
-            .get("admin")
-            .and_then(|a| a.as_object())
-            .is_some_and(|a| {
-                a.contains_key("password_hash")
-                    || a.contains_key("admin_key")
-                    || a.contains_key("oidc")
-            });
-        let modifies_gateway_creds = val
-            .get("gateway")
-            .and_then(|g| g.as_object())
-            .is_some_and(|g| g.contains_key("seerr_key"));
-        if modifies_admin_creds || modifies_gateway_creds {
+        let modifies_admin = val.get("admin").is_some();
+        let modifies_gateway_creds = val.get("gateway").is_some_and(|g| {
+            g.is_null() || g.as_object().is_some_and(|o| o.contains_key("seerr_key"))
+        });
+        if modifies_admin || modifies_gateway_creds {
             return json_err(
                 StatusCode::FORBIDDEN,
                 "API keys cannot modify admin or gateway credentials",
             );
+        }
+        let saved_snap = rt.settings_store.snapshot();
+        if let Some(seerr_patch) = val.get("seerr").and_then(|v| v.as_object()) {
+            let new_url = seerr_patch
+                .get("url")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().trim_end_matches('/'))
+                .filter(|s| !s.is_empty());
+            let old_url = saved_snap["seerr"]
+                .get("url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .trim_end_matches('/');
+            let new_key_present = seerr_patch
+                .get("api_key")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty());
+            let old_key_present = saved_snap["seerr"]
+                .get("api_key")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty());
+            if new_url.is_some_and(|u| u != old_url) && old_key_present && !new_key_present {
+                return json_err(
+                    StatusCode::FORBIDDEN,
+                    "API keys must supply a new api_key when changing seerr.url",
+                );
+            }
+        }
+        if let Some(svcs_patch) = val.get("services").and_then(|v| v.as_object()) {
+            let eff_svcs = effective_services(rt);
+            for (svc, s_val) in svcs_patch {
+                let Some(sp) = s_val.as_object() else {
+                    continue;
+                };
+                let new_url = sp
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().trim_end_matches('/'))
+                    .filter(|s| !s.is_empty());
+                let old_url = eff_svcs
+                    .get(svc)
+                    .and_then(|e| e.get("url"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .trim_end_matches('/');
+                let new_key_present = sp
+                    .get("backend_key")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| !s.trim().is_empty());
+                let old_key_present = eff_svcs
+                    .get(svc)
+                    .and_then(|e| e.get("backend_key"))
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| !s.trim().is_empty());
+                if new_url.is_some_and(|u| u != old_url) && old_key_present && !new_key_present {
+                    return json_err(
+                        StatusCode::FORBIDDEN,
+                        "API keys must supply a new backend_key when changing a service URL",
+                    );
+                }
+            }
         }
     }
     if let Some((field, env_var)) = find_env_managed_conflict(&val, &rt.env_managed) {

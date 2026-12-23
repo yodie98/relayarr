@@ -262,26 +262,7 @@ pub(super) async fn ep_api_key_rotate_current(
     let presented_rec = presented_key_record(&headers, &cfg);
     let mut target: Option<ApiKeyRecord> = None;
     if let Some(nk) = named {
-        let named_rec = store.find_by_hash(&sha256_hex(nk));
-        if let (Some(nr), Some(pr)) = (&named_rec, &presented_rec) {
-            if nr.id == pr.id {
-                target = Some(nr.clone());
-            } else if principal.starts_with("apikey") {
-                return json_err(
-                    StatusCode::FORBIDDEN,
-                    "an API key caller may only roll its own key",
-                );
-            } else {
-                target = Some(nr.clone());
-            }
-        } else if principal.starts_with("apikey") {
-            return json_err(
-                StatusCode::FORBIDDEN,
-                "an API key caller may only roll its own key",
-            );
-        } else {
-            target = named_rec;
-        }
+        target = store.find_by_hash(&sha256_hex(nk));
     }
     if target.is_none() {
         target = presented_rec;

@@ -55,7 +55,7 @@ pub fn verify_password(password: &str, stored: &str) -> bool {
         return false;
     }
     let log_n = n.trailing_zeros() as u8;
-    if log_n > 20 {
+    if log_n > 20 || !(1..=32).contains(&r) || !(1..=16).contains(&p) {
         return false;
     }
     let Ok(salt) = hex::decode(parts[4]) else {
@@ -1173,5 +1173,30 @@ mod tests {
                 .as_deref(),
             Some("admin-key")
         );
+    }
+
+    #[test]
+    fn verify_password_rejects_out_of_range_scrypt_params() {
+        let mut rng = rand::rng();
+        let sample_bytes: [u8; 16] = rand::RngExt::random(&mut rng);
+        let sample = hex::encode(sample_bytes);
+        let salt = hex::encode([1u8; 16]);
+        let dk = hex::encode([2u8; 32]);
+        assert!(!verify_password(
+            &sample,
+            &format!("scrypt.16384.0.1.{salt}.{dk}")
+        ));
+        assert!(!verify_password(
+            &sample,
+            &format!("scrypt.16384.33.1.{salt}.{dk}")
+        ));
+        assert!(!verify_password(
+            &sample,
+            &format!("scrypt.16384.8.0.{salt}.{dk}")
+        ));
+        assert!(!verify_password(
+            &sample,
+            &format!("scrypt.16384.8.17.{salt}.{dk}")
+        ));
     }
 }
