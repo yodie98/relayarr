@@ -1177,22 +1177,25 @@ mod tests {
 
     #[test]
     fn verify_password_rejects_out_of_range_scrypt_params() {
+        let mut rng = rand::rng();
+        let sample_bytes: [u8; 16] = rand::RngExt::random(&mut rng);
+        let sample = hex::encode(sample_bytes);
         let salt = hex::encode([1u8; 16]);
         let dk = hex::encode([2u8; 32]);
         assert!(!verify_password(
-            "password123",
+            &sample,
             &format!("scrypt.16384.0.1.{salt}.{dk}")
         ));
         assert!(!verify_password(
-            "password123",
+            &sample,
             &format!("scrypt.16384.33.1.{salt}.{dk}")
         ));
         assert!(!verify_password(
-            "password123",
+            &sample,
             &format!("scrypt.16384.8.0.{salt}.{dk}")
         ));
         assert!(!verify_password(
-            "password123",
+            &sample,
             &format!("scrypt.16384.8.17.{salt}.{dk}")
         ));
     }
