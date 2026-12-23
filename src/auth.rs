@@ -485,6 +485,8 @@ impl Default for JwksCache {
 pub struct AdminConfig {
     pub admin_key: String,
     pub password_hash: String,
+    pub password_disabled: bool,
+    pub password_auth_forced_on: bool,
     pub setup_required: bool,
     pub session_secret: Vec<u8>,
     pub session_secret_base: Vec<u8>,
@@ -493,6 +495,7 @@ pub struct AdminConfig {
     pub oidc_audience: String,
     pub oidc_client_id: String,
     pub oidc_provider: String,
+    pub oidc_auto_redirect: bool,
     pub oidc_allowed_users: Vec<String>,
     pub oidc_allowed_groups: Vec<String>,
     pub forwardauth_secret: String,
@@ -547,6 +550,8 @@ impl AdminConfig {
         Self {
             admin_key,
             password_hash,
+            password_disabled: false,
+            password_auth_forced_on: false,
             setup_required,
             session_secret,
             session_secret_base,
@@ -555,6 +560,7 @@ impl AdminConfig {
             oidc_audience,
             oidc_client_id,
             oidc_provider,
+            oidc_auto_redirect: false,
             oidc_allowed_users,
             oidc_allowed_groups,
             forwardauth_secret,
@@ -563,6 +569,21 @@ impl AdminConfig {
             setup_token_hash: None,
             jwks_cache: AsyncRwLock::new(JwksCache::default()),
         }
+    }
+
+    pub fn with_password_disabled(mut self, disabled: bool) -> Self {
+        self.password_disabled = disabled;
+        self
+    }
+
+    pub fn with_password_auth_forced_on(mut self, forced_on: bool) -> Self {
+        self.password_auth_forced_on = forced_on;
+        self
+    }
+
+    pub fn with_oidc_auto_redirect(mut self, auto_redirect: bool) -> Self {
+        self.oidc_auto_redirect = auto_redirect;
+        self
     }
 
     pub fn with_revoked_sessions(mut self, store: Arc<RevokedSessionStore>) -> Self {
@@ -592,13 +613,19 @@ impl AdminConfig {
     }
 
     pub fn password_enabled(&self) -> bool {
-        !self.password_hash.is_empty()
+        !self.password_hash.is_empty() && !self.password_disabled
     }
 
     pub fn oidc_enabled(&self) -> bool {
         !self.oidc_issuer.is_empty()
             && !self.oidc_audience.is_empty()
             && !self.oidc_client_id.is_empty()
+    }
+
+    /// Effective OIDC auto-redirect flag: only active when OIDC is enabled and
+    /// not overridden by the `RELAYARR_ADMIN_PASSWORD_AUTH=true` recovery hatch.
+    pub fn effective_oidc_auto_redirect(&self) -> bool {
+        self.oidc_enabled() && self.oidc_auto_redirect && !self.password_auth_forced_on
     }
 
     pub fn oidc_idp_managed_only(&self) -> bool {

@@ -315,6 +315,17 @@ fn parse_env_roots(env: &HashMap<String, String>, key: &str) -> Result<Vec<Strin
     Ok(out)
 }
 
+fn parse_env_bool(env: &HashMap<String, String>, key: &str) -> Result<Option<bool>, String> {
+    let Some(raw) = env.get(key).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    match raw.to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Ok(Some(true)),
+        "0" | "false" | "no" | "off" => Ok(Some(false)),
+        _ => Err(format!("{key} must be true or false")),
+    }
+}
+
 fn parse_env_number(env: &HashMap<String, String>, key: &str, default: f64) -> Result<f64, String> {
     match env.get(key) {
         Some(raw) if !raw.is_empty() => {
@@ -909,6 +920,50 @@ pub fn load_gateway_runtime(
                 String::new()
             };
 
+        let (password_disabled, password_auth_forced_on) =
+            match parse_env_bool(env, "RELAYARR_ADMIN_PASSWORD_AUTH")? {
+                Some(true) => {
+                    env_managed.insert(
+                        "admin.password_disabled".to_string(),
+                        "RELAYARR_ADMIN_PASSWORD_AUTH".to_string(),
+                    );
+                    (false, true)
+                }
+                Some(false) => {
+                    env_managed.insert(
+                        "admin.password_disabled".to_string(),
+                        "RELAYARR_ADMIN_PASSWORD_AUTH".to_string(),
+                    );
+                    (true, false)
+                }
+                None => (
+                    adm.and_then(|a| a.get("password_disabled"))
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                    false,
+                ),
+            };
+        if password_disabled && !eff_oidc && forwardauth_secret.is_empty() {
+            return Err(
+                "Cannot disable local password login without OIDC or forward-auth configured"
+                    .to_string(),
+            );
+        }
+
+        let oidc_auto_redirect = match parse_env_bool(env, "RELAYARR_OIDC_AUTO_REDIRECT")? {
+            Some(v) => {
+                env_managed.insert(
+                    "admin.oidc_auto_redirect".to_string(),
+                    "RELAYARR_OIDC_AUTO_REDIRECT".to_string(),
+                );
+                v
+            }
+            None => adm
+                .and_then(|a| a.get("oidc_auto_redirect"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+        };
+
         if !eff_admin_key.is_empty() {
             caller_fps.insert(fingerprint(&eff_admin_key), "admin".to_string());
         }
@@ -957,6 +1012,9 @@ pub fn load_gateway_runtime(
             forwardauth_secret,
             Some(api_key_store),
         )
+        .with_password_disabled(password_disabled)
+        .with_password_auth_forced_on(password_auth_forced_on)
+        .with_oidc_auto_redirect(oidc_auto_redirect)
         .with_revoked_sessions(revoked_sessions)
         .with_setup_token_hash(setup_token_hash);
         admin = Some(Arc::new(tokio::sync::RwLock::new(adm_cfg)));

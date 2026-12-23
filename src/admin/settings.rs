@@ -28,11 +28,15 @@ pub(super) async fn build_settings_view(
         let cfg = lock.read().await;
         Some(json!({
             "password_set": !cfg.password_hash.is_empty(),
+            "password_disabled": cfg.password_disabled,
+            "password_enabled": cfg.password_enabled(),
+            "forwardauth_enabled": !cfg.forwardauth_secret.is_empty(),
             "admin_key": { "set": !cfg.admin_key.is_empty(), "fp": fingerprint(&cfg.admin_key) },
             "oidc_issuer": cfg.oidc_issuer,
             "oidc_audience": cfg.oidc_audience,
             "oidc_client_id": cfg.oidc_client_id,
             "oidc_provider": cfg.oidc_provider,
+            "oidc_auto_redirect": cfg.oidc_auto_redirect,
             "oidc_allowed_users": cfg.oidc_allowed_users.join(", "),
             "oidc_allowed_groups": cfg.oidc_allowed_groups.join(", "),
         }))

@@ -19,16 +19,19 @@ pub(super) async fn ep_session(
             "client_id": cfg.oidc_client_id,
             "audience": cfg.oidc_audience,
             "provider": cfg.oidc_provider,
+            "auto_redirect": cfg.effective_oidc_auto_redirect(),
         })
     } else {
         Value::Null
     };
     Json(json!({
         "authenticated": principal.is_some(),
-        "setup_required": cfg.setup_required && !cfg.password_enabled() && !cfg.oidc_enabled(),
+        "setup_required": cfg.setup_required && cfg.password_hash.is_empty() && !cfg.oidc_enabled(),
         "principal": principal,
         "methods": {
             "password": cfg.password_enabled(),
+            "password_disabled": cfg.password_disabled,
+            "password_recovery_override": cfg.password_auth_forced_on,
             "oidc": oidc,
             "forwardauth": !cfg.forwardauth_secret.is_empty(),
             "admin_key": true,
@@ -137,6 +140,9 @@ pub(super) async fn ep_login(
     };
     let stored_hash = {
         let cfg = admin_lock.read().await;
+        if cfg.password_disabled {
+            return json_err(StatusCode::FORBIDDEN, "password login is disabled");
+        }
         if !cfg.password_enabled() {
             return json_err(StatusCode::NOT_FOUND, "password login not configured");
         }

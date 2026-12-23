@@ -228,7 +228,9 @@ Follow https://raw.githubusercontent.com/yodie98/relayarr/main/docs/ai-setup-pro
 | `TAUTULLI_URL`, `TAUTULLI_KEY_FILE` | Optional | Pre-seed optional Tautulli upstream URL and backend API key file. |
 | `RADARR_TIMEOUT`, `SONARR_TIMEOUT`, `TAUTULLI_TIMEOUT` | Optional | Upstream request timeouts in seconds (defaults: `15` for Radarr/Sonarr, `10` for Tautulli; also configurable live in Settings). |
 | `RELAYARR_OIDC_ISSUER`, `RELAYARR_OIDC_CLIENT_ID`, `RELAYARR_OIDC_AUDIENCE`, `RELAYARR_OIDC_PROVIDER` | Optional | Pre-seed OIDC PKCE SSO (also configurable live in **Settings → Admin → Auth & OIDC**). The redirect URI is the browser origin plus `/admin/ui/`, not a separate base-URL variable. |
+| `RELAYARR_OIDC_AUTO_REDIRECT` | Optional (default `false`) | Set `true` to automatically redirect unauthenticated visitors to the configured OIDC provider (also configurable live in Settings). |
 | `RELAYARR_OIDC_ALLOWED_USERS`, `RELAYARR_OIDC_ALLOWED_GROUPS` | Recommended w/ OIDC | Comma-separated emails/usernames/subs or groups allowed to sign in via OIDC. |
+| `RELAYARR_ADMIN_PASSWORD_AUTH` | Optional | Override local password sign-in (`true` re-enables password login and suppresses OIDC auto-redirect for lockout recovery; `false` forces password login off when OIDC or forward-auth is configured). |
 | `RELAYARR_SMTP_HOST`, `RELAYARR_SMTP_PORT`, `RELAYARR_SMTP_USERNAME`, `RELAYARR_SMTP_PASSWORD` / `RELAYARR_SMTP_PASSWORD_FILE`, `RELAYARR_SMTP_FROM`, `RELAYARR_SMTP_TO`, `RELAYARR_SMTP_STARTTLS` | Optional | SMTP alert settings. `RELAYARR_SMTP_PASSWORD` / `RELAYARR_SMTP_PASSWORD_FILE` always takes precedence over any password saved in `settings.json`. |
 | `RELAYARR_TRUST_PROXY` | Optional | Set `true` only behind a trusted reverse proxy to read `X-Forwarded-For` for login rate limiting. |
 | `RUST_LOG` | Optional (default `info`) | Tracing log filter for stdout logs (e.g. `info`, `debug`, `relayarr=debug`). |
