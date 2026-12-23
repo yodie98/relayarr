@@ -643,37 +643,51 @@ pub(super) async fn ep_audit(
         return r;
     }
     let Some(ref audit) = rt.audit else {
-        return Json(json!({ "events": [] })).into_response();
+        return Json(json!({ "events": [], "total": 0, "limit": 100, "offset": 0 }))
+            .into_response();
     };
+    let limit = params
+        .get("limit")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(100)
+        .clamp(1, 500);
+    let offset = match params.get("offset") {
+        None => 0,
+        Some(raw) => match raw.parse::<u64>() {
+            Ok(n) if n <= MAX_AUDIT_OFFSET as u64 => n as usize,
+            _ => {
+                return json_err(
+                    StatusCode::BAD_REQUEST,
+                    "offset must be an integer from 0 to 1000000",
+                );
+            }
+        },
+    };
+    let upgraded = params.get("upgraded").and_then(|s| match s.as_str() {
+        "1" | "true" => Some(true),
+        "0" | "false" => Some(false),
+        _ => None,
+    });
     let q = AuditQuery {
         kind: params.get("kind").filter(|s| !s.is_empty()).cloned(),
-        limit: params
-            .get("limit")
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(100),
+        limit,
         method: params.get("method").filter(|s| !s.is_empty()).cloned(),
         caller: params.get("caller").filter(|s| !s.is_empty()).cloned(),
         q: params.get("q").filter(|s| !s.is_empty()).cloned(),
         since: params.get("since").and_then(|s| s.parse().ok()),
         until: params.get("until").and_then(|s| s.parse().ok()),
-        offset: match params.get("offset") {
-            None => 0,
-            Some(raw) => match raw.parse::<u64>() {
-                Ok(n) if n <= MAX_AUDIT_OFFSET as u64 => n as usize,
-                _ => {
-                    return json_err(
-                        StatusCode::BAD_REQUEST,
-                        "offset must be an integer from 0 to 1000000",
-                    );
-                }
-            },
-        },
+        upgraded,
+        offset,
     };
+    let total = audit.count_filtered(&q);
     let mut events = audit.query(&q);
     enrich_audit_events(&active, &mut events).await;
     Json(json!({
         "events": events,
         "counts": Value::Object(audit.counts()),
+        "total": total,
+        "limit": limit,
+        "offset": offset,
     }))
     .into_response()
 }

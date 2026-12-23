@@ -192,6 +192,7 @@ pub struct AuditQuery {
     pub q: Option<String>,
     pub since: Option<f64>,
     pub until: Option<f64>,
+    pub upgraded: Option<bool>,
     pub offset: usize,
 }
 
@@ -480,11 +481,7 @@ impl AuditLog {
         }
     }
 
-    pub fn query(&self, q: &AuditQuery) -> Vec<Value> {
-        self.flush();
-        let limit = q.limit.clamp(1, 500) as i64;
-        let offset =
-            i64::try_from(q.offset.min(MAX_AUDIT_OFFSET)).unwrap_or(MAX_AUDIT_OFFSET as i64);
+    fn build_where(q: &AuditQuery) -> (String, Vec<SqlValue>) {
         let mut clauses: Vec<String> = Vec::new();
         let mut params: Vec<SqlValue> = Vec::new();
 
@@ -548,12 +545,39 @@ impl AuditLog {
             clauses.push("ts<=?".to_string());
             params.push(SqlValue::Real(until));
         }
+        if let Some(upgraded) = q.upgraded {
+            if upgraded {
+                clauses.push("upgraded=1".to_string());
+            } else {
+                clauses.push("ifnull(upgraded, 0)=0".to_string());
+            }
+        }
 
         let where_sql = if clauses.is_empty() {
             String::new()
         } else {
             format!(" WHERE {}", clauses.join(" AND "))
         };
+        (where_sql, params)
+    }
+
+    pub fn count_filtered(&self, q: &AuditQuery) -> i64 {
+        self.flush();
+        let (where_sql, params) = Self::build_where(q);
+        let db = self.read_conn.lock().unwrap();
+        let sql = format!("SELECT count(*) FROM audit{where_sql}");
+        db.query_row(&sql, params_from_iter(params.iter()), |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap_or(0)
+    }
+
+    pub fn query(&self, q: &AuditQuery) -> Vec<Value> {
+        self.flush();
+        let limit = q.limit.clamp(1, 500) as i64;
+        let offset =
+            i64::try_from(q.offset.min(MAX_AUDIT_OFFSET)).unwrap_or(MAX_AUDIT_OFFSET as i64);
+        let (where_sql, mut params) = Self::build_where(q);
         params.push(SqlValue::Integer(limit));
         params.push(SqlValue::Integer(offset));
 
@@ -738,5 +762,65 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(rows.len(), 20);
+    }
+
+    #[test]
+    fn count_filtered_and_upgraded_filter_match_paginated_query() {
+        let dir = tempfile::tempdir().unwrap();
+        let audit = AuditLog::open(dir.path().join("audit.db")).unwrap();
+
+        for i in 0..6 {
+            audit.record(
+                "success",
+                "movie",
+                "POST",
+                "radarr",
+                "k",
+                &format!("added-{i}"),
+                201,
+                AuditMeta {
+                    title: Some(format!("Movie {i}")),
+                    upgraded: Some(i % 2 == 0),
+                    ..Default::default()
+                },
+            );
+        }
+        audit.record(
+            "denied",
+            "movie/1",
+            "DELETE",
+            "radarr",
+            "k",
+            "blocked",
+            403,
+            AuditMeta::default(),
+        );
+
+        let all_q = AuditQuery {
+            kind: Some("success,denied".into()),
+            limit: 2,
+            offset: 2,
+            ..Default::default()
+        };
+        assert_eq!(audit.count_filtered(&all_q), 7);
+        assert_eq!(audit.query(&all_q).len(), 2);
+
+        let up_q = AuditQuery {
+            kind: Some("success".into()),
+            upgraded: Some(true),
+            limit: 10,
+            ..Default::default()
+        };
+        assert_eq!(audit.count_filtered(&up_q), 3);
+        let up_rows = audit.query(&up_q);
+        assert_eq!(up_rows.len(), 3);
+        assert!(up_rows.iter().all(|r| r["upgraded"] == true));
+
+        let search_q = AuditQuery {
+            q: Some("Movie 4".into()),
+            limit: 10,
+            ..Default::default()
+        };
+        assert_eq!(audit.count_filtered(&search_q), 1);
     }
 }
