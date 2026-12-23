@@ -76,13 +76,20 @@ export const api = {
   },
   status: () => request<any>("/admin/api/status"),
   setupCheck: () => request<any>("/admin/api/setup-check"),
-  audit: (kind?: string, limit = 100, filters?: { method?: string; caller?: string; q?: string; offset?: number }) => {
+  audit: (
+    kind?: string,
+    limit = 100,
+    filters?: { method?: string; caller?: string; q?: string; offset?: number; since?: number; until?: number; upgraded?: boolean },
+  ) => {
     const params = new URLSearchParams({ limit: String(limit) });
     if (kind) params.set("kind", kind);
     if (filters?.method) params.set("method", filters.method);
     if (filters?.caller) params.set("caller", filters.caller);
     if (filters?.q) params.set("q", filters.q);
     if (filters?.offset) params.set("offset", String(filters.offset));
+    if (filters?.since) params.set("since", String(filters.since));
+    if (filters?.until) params.set("until", String(filters.until));
+    if (filters?.upgraded !== undefined) params.set("upgraded", filters.upgraded ? "1" : "0");
     return request<any>(`/admin/api/audit?${params.toString()}`);
   },
   testNotify: (channel?: string) =>
