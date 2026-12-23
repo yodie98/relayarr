@@ -1,4 +1,10 @@
+use std::sync::atomic::Ordering;
+
+use crate::audit::AuditEnrichPatch;
+
 use super::*;
+
+const ENRICH_MAX_CONCURRENCY: usize = 8;
 
 // ---------------- Audit & 4-stage enrichment ----------------
 
@@ -6,6 +12,7 @@ pub(super) async fn fetch_arr_item(
     active: &ActiveGateway,
     service: &str,
     item_id: i64,
+    shared_client: Option<&reqwest::Client>,
 ) -> Option<Value> {
     let key = (service.to_string(), item_id);
     {
@@ -27,9 +34,13 @@ pub(super) async fn fetch_arr_item(
         }
         _ => return None,
     };
-    let client = match build_service_http_client(base_url, 5.0) {
-        Ok(client) => client,
-        Err(_) => return None,
+    let owned_client;
+    let client = match shared_client {
+        Some(c) => c,
+        None => {
+            owned_client = build_service_http_client(base_url, 5.0).ok()?;
+            &owned_client
+        }
     };
     let r = client
         .get(format!("{base_url}/{ep}/{item_id}"))
@@ -102,6 +113,7 @@ pub(super) async fn fetch_lookup_details(
     active: &ActiveGateway,
     media_type: &str,
     tmdb_id: i64,
+    shared_client: Option<&reqwest::Client>,
 ) -> (Option<String>, Option<String>) {
     let key = (media_type.to_string(), tmdb_id);
     {
@@ -133,8 +145,16 @@ pub(super) async fn fetch_lookup_details(
     } else {
         "movie/lookup"
     };
-    let Ok(client) = build_service_http_client(&base, 5.0) else {
-        return (None, None);
+    let owned_client;
+    let client = match shared_client {
+        Some(c) => c,
+        None => {
+            let Ok(c) = build_service_http_client(&base, 5.0) else {
+                return (None, None);
+            };
+            owned_client = c;
+            &owned_client
+        }
     };
     let mut req = client
         .get(format!("{}/{route}", base.trim_end_matches('/')))
@@ -181,6 +201,7 @@ pub(super) async fn fetch_lookup_details(
 pub(super) async fn fetch_profile_names(
     active: &ActiveGateway,
     service: &str,
+    shared_client: Option<&reqwest::Client>,
 ) -> HashMap<i64, String> {
     let now = now_secs();
     {
@@ -202,9 +223,16 @@ pub(super) async fn fetch_profile_names(
         },
         _ => return HashMap::new(),
     };
-    let client = match build_service_http_client(base_url, 5.0) {
-        Ok(client) => client,
-        Err(_) => return HashMap::new(),
+    let owned_client;
+    let client = match shared_client {
+        Some(c) => c,
+        None => match build_service_http_client(base_url, 5.0) {
+            Ok(c) => {
+                owned_client = c;
+                &owned_client
+            }
+            Err(_) => return HashMap::new(),
+        },
     };
     if let Ok(r) = client
         .get(format!("{base_url}/qualityProfile"))
@@ -238,6 +266,7 @@ pub(super) async fn fetch_arr_ext_profile_id(
     active: &ActiveGateway,
     service: &str,
     ext_id: i64,
+    shared_client: Option<&reqwest::Client>,
 ) -> Option<i64> {
     let key = (service.to_string(), ext_id);
     let now = now_secs();
@@ -270,9 +299,13 @@ pub(super) async fn fetch_arr_ext_profile_id(
         }
         _ => return None,
     };
-    let client = match build_service_http_client(base_url, 5.0) {
-        Ok(client) => client,
-        Err(_) => return None,
+    let owned_client;
+    let client = match shared_client {
+        Some(c) => c,
+        None => {
+            owned_client = build_service_http_client(base_url, 5.0).ok()?;
+            &owned_client
+        }
     };
     let mut pid = None;
     if let Ok(r) = client
@@ -300,7 +333,7 @@ pub(super) async fn fetch_arr_ext_profile_id(
     pid
 }
 
-pub(super) async fn enrich_audit_events(active: &ActiveGateway, events: &mut [Value]) {
+pub(super) async fn enrich_audit_events(active: &Arc<ActiveGateway>, events: &mut [Value]) {
     let relevant = events.iter().any(|e| {
         let caller = e.get("caller").and_then(|v| v.as_str()).unwrap_or("");
         let route = e.get("route").and_then(|v| v.as_str()).unwrap_or("");
@@ -311,7 +344,22 @@ pub(super) async fn enrich_audit_events(active: &ActiveGateway, events: &mut [Va
         return;
     }
 
-    // Stage 1: Arr internal item IDs
+    let before_snap: Vec<Value> = events.to_vec();
+    let radarr_client = active
+        .runtime
+        .radarr
+        .as_ref()
+        .and_then(|r| build_service_http_client(&r.upstream_url, 5.0).ok())
+        .map(Arc::new);
+    let sonarr_client = active
+        .runtime
+        .sonarr
+        .as_ref()
+        .and_then(|s| build_service_http_client(&s.upstream_url, 5.0).ok())
+        .map(Arc::new);
+    let sem = Arc::new(tokio::sync::Semaphore::new(ENRICH_MAX_CONCURRENCY));
+
+    // Stage 1: Arr internal item IDs (parallelized)
     let mut arr_targets: Vec<(usize, String, i64)> = Vec::new();
     for (idx, e) in events.iter().enumerate() {
         if e.get("tmdb_id").and_then(|v| v.as_i64()).is_some()
@@ -341,9 +389,24 @@ pub(super) async fn enrich_audit_events(active: &ActiveGateway, events: &mut [Va
             .iter()
             .map(|(_, s, i)| (s.clone(), *i))
             .collect();
-        let mut fetched = HashMap::new();
+        let mut set = tokio::task::JoinSet::new();
         for (s, i) in unique {
-            if let Some(info) = fetch_arr_item(active, &s, i).await {
+            let act = Arc::clone(active);
+            let permit_sem = Arc::clone(&sem);
+            let c = if s == "sonarr" {
+                sonarr_client.clone()
+            } else {
+                radarr_client.clone()
+            };
+            set.spawn(async move {
+                let _p = permit_sem.acquire().await.ok();
+                let info = fetch_arr_item(&act, &s, i, c.as_deref()).await;
+                (s, i, info)
+            });
+        }
+        let mut fetched = HashMap::new();
+        while let Some(res) = set.join_next().await {
+            if let Ok((s, i, Some(info))) = res {
                 fetched.insert((s, i), info);
             }
         }
@@ -389,19 +452,47 @@ pub(super) async fn enrich_audit_events(active: &ActiveGateway, events: &mut [Va
         }
     }
 
-    // Stage 2: Seerr requests (60s cache)
+    // Stage 2: Seerr requests (60s TTL with stale-while-revalidate; skipped if all rows already have requested_by)
     let mut seerr_profile_ids: HashMap<usize, i64> = HashMap::new();
     let (s_url, s_key, s_conf) = seerr_cfg(&active.runtime);
-    if s_conf {
+    let needs_seerr = s_conf
+        && events.iter().any(|e| {
+            let caller = e.get("caller").and_then(|v| v.as_str()).unwrap_or("");
+            matches!(caller, "radarr" | "sonarr")
+                && e.get("requested_by")
+                    .and_then(|v| v.as_str())
+                    .is_none_or(|s| s.is_empty())
+        });
+    if needs_seerr {
         let now = now_secs();
-        let cached_rows = {
+        let (cached_rows, needs_bg_refresh) = {
             let guard = active.caches.seerr_requests.lock().unwrap();
-            if guard.1 == s_url && now - guard.0 <= 60.0 {
-                Some(guard.2.clone())
+            if guard.1 == s_url && guard.0 > 0.0 {
+                let stale = now - guard.0 > 60.0;
+                (Some(guard.2.clone()), stale)
             } else {
-                None
+                (None, false)
             }
         };
+        if needs_bg_refresh
+            && active
+                .caches
+                .seerr_refreshing
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        {
+            let bg_caches = Arc::clone(&active.caches);
+            let bg_url = s_url.clone();
+            let bg_key = s_key.clone();
+            tokio::spawn(async move {
+                let client = SeerrAdminClient::new(&bg_url, &bg_key, 10.0);
+                if let Ok(fresh) = client.list_requests(100).await {
+                    let mut guard = bg_caches.seerr_requests.lock().unwrap();
+                    *guard = (now_secs(), bg_url, fresh);
+                }
+                bg_caches.seerr_refreshing.store(false, Ordering::Release);
+            });
+        }
         let rows = match cached_rows {
             Some(r) => r,
             None => {
@@ -471,9 +562,39 @@ pub(super) async fn enrich_audit_events(active: &ActiveGateway, events: &mut [Va
         }
     }
 
-    // Stage 3: TMDB title/poster backfill
+    // Attach seerr_url for rows that already have persisted requested_by / seerr_request_id
+    if s_conf {
+        for e in events.iter_mut() {
+            if let Some(obj) = e.as_object_mut() {
+                let has_seerr = obj.contains_key("seerr_request_id")
+                    || obj
+                        .get("requested_by")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|s| !s.is_empty());
+                if has_seerr && !obj.contains_key("seerr_url") {
+                    obj.insert(
+                        "seerr_url".into(),
+                        Value::String(format!("{s_url}/requests")),
+                    );
+                }
+            }
+        }
+    }
+
+    // Stage 3: TMDB title/poster backfill (parallelized; skips rows that already have title + poster_url)
     let mut needed: HashSet<(String, i64)> = HashSet::new();
     for e in events.iter() {
+        let has_title = e
+            .get("title")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| !s.is_empty());
+        let has_poster = e
+            .get("poster_url")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| !s.is_empty());
+        if has_title && has_poster {
+            continue;
+        }
         let Some(tid) = e.get("tmdb_id").and_then(|v| v.as_i64()) else {
             continue;
         };
@@ -493,10 +614,26 @@ pub(super) async fn enrich_audit_events(active: &ActiveGateway, events: &mut [Va
         }
     }
     if !needed.is_empty() {
-        let mut details = HashMap::new();
+        let mut set = tokio::task::JoinSet::new();
         for (mt, tid) in needed {
-            let res = fetch_lookup_details(active, &mt, tid).await;
-            details.insert((mt, tid), res);
+            let act = Arc::clone(active);
+            let permit_sem = Arc::clone(&sem);
+            let c = if mt == "tv" {
+                sonarr_client.clone()
+            } else {
+                radarr_client.clone()
+            };
+            set.spawn(async move {
+                let _p = permit_sem.acquire().await.ok();
+                let res = fetch_lookup_details(&act, &mt, tid, c.as_deref()).await;
+                (mt, tid, res)
+            });
+        }
+        let mut details = HashMap::new();
+        while let Some(res) = set.join_next().await {
+            if let Ok((mt, tid, pair)) = res {
+                details.insert((mt, tid), pair);
+            }
         }
         for e in events.iter_mut() {
             let Some(tid) = e.get("tmdb_id").and_then(|v| v.as_i64()) else {
@@ -544,7 +681,7 @@ pub(super) async fn enrich_audit_events(active: &ActiveGateway, events: &mut [Va
         }
     }
 
-    // Stage 4: Profile name resolution for legacy/non-upgraded rows
+    // Stage 4: Profile name resolution for legacy/non-upgraded rows (parallelized)
     let mut profile_svcs: HashSet<String> = HashSet::new();
     let mut ext_lookups: HashMap<usize, (String, i64)> = HashMap::new();
     for (idx, e) in events.iter().enumerate() {
@@ -575,15 +712,46 @@ pub(super) async fn enrich_audit_events(active: &ActiveGateway, events: &mut [Va
         }
     }
     if !profile_svcs.is_empty() {
-        let mut pmaps: HashMap<String, HashMap<i64, String>> = HashMap::new();
+        let mut pset = tokio::task::JoinSet::new();
         for s in profile_svcs {
-            pmaps.insert(s.clone(), fetch_profile_names(active, &s).await);
+            let act = Arc::clone(active);
+            let c = if s == "sonarr" {
+                sonarr_client.clone()
+            } else {
+                radarr_client.clone()
+            };
+            pset.spawn(async move {
+                let map = fetch_profile_names(&act, &s, c.as_deref()).await;
+                (s, map)
+            });
         }
-        let mut ext_map: HashMap<(String, i64), Option<i64>> = HashMap::new();
+        let mut eset = tokio::task::JoinSet::new();
         let unique_ext: HashSet<(String, i64)> = ext_lookups.values().cloned().collect();
         for (s, eid) in unique_ext {
-            let pid = fetch_arr_ext_profile_id(active, &s, eid).await;
-            ext_map.insert((s, eid), pid);
+            let act = Arc::clone(active);
+            let permit_sem = Arc::clone(&sem);
+            let c = if s == "sonarr" {
+                sonarr_client.clone()
+            } else {
+                radarr_client.clone()
+            };
+            eset.spawn(async move {
+                let _p = permit_sem.acquire().await.ok();
+                let pid = fetch_arr_ext_profile_id(&act, &s, eid, c.as_deref()).await;
+                (s, eid, pid)
+            });
+        }
+        let mut pmaps: HashMap<String, HashMap<i64, String>> = HashMap::new();
+        while let Some(res) = pset.join_next().await {
+            if let Ok((s, map)) = res {
+                pmaps.insert(s, map);
+            }
+        }
+        let mut ext_map: HashMap<(String, i64), Option<i64>> = HashMap::new();
+        while let Some(res) = eset.join_next().await {
+            if let Ok((s, eid, pid)) = res {
+                ext_map.insert((s, eid), pid);
+            }
         }
         for (idx, e) in events.iter_mut().enumerate() {
             if e.get("kind").and_then(|v| v.as_str()) != Some("success") {
@@ -626,6 +794,80 @@ pub(super) async fn enrich_audit_events(active: &ActiveGateway, events: &mut [Va
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // Persist newly enriched fields back to audit.db asynchronously so future reads avoid upstream calls.
+    if let Some(ref audit) = active.runtime.audit {
+        for (before, after) in before_snap.iter().zip(events.iter()) {
+            let Some(id) = after.get("id").and_then(|v| v.as_i64()) else {
+                continue;
+            };
+            let changed_str = |k: &str| -> Option<String> {
+                let nv = after
+                    .get(k)
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())?;
+                if before.get(k).and_then(|v| v.as_str()) != Some(nv) {
+                    Some(nv.to_string())
+                } else {
+                    None
+                }
+            };
+            let changed_i64 = |k: &str| -> Option<i64> {
+                let nv = after.get(k).and_then(|v| v.as_i64())?;
+                if before.get(k).and_then(|v| v.as_i64()) != Some(nv) {
+                    Some(nv)
+                } else {
+                    None
+                }
+            };
+            let changed_seasons = {
+                let new_s: Vec<i64> = after
+                    .get("seasons")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_i64()).collect())
+                    .unwrap_or_default();
+                let old_empty = before
+                    .get("seasons")
+                    .and_then(|v| v.as_array())
+                    .is_none_or(|a| a.is_empty());
+                if old_empty && !new_s.is_empty() {
+                    Some(new_s)
+                } else {
+                    None
+                }
+            };
+            let patch = AuditEnrichPatch {
+                id,
+                title: changed_str("title"),
+                tmdb_id: changed_i64("tmdb_id"),
+                tvdb_id: changed_i64("tvdb_id"),
+                seasons: changed_seasons,
+                profile_submitted: changed_str("profile_submitted"),
+                profile_applied: changed_str("profile_applied"),
+                poster_url: changed_str("poster_url"),
+                year: changed_i64("year"),
+                requested_by: changed_str("requested_by"),
+                seerr_request_id: changed_i64("seerr_request_id"),
+                seerr_user_url: changed_str("seerr_user_url"),
+                arr_id: changed_i64("arr_id"),
+            };
+            if patch.title.is_some()
+                || patch.tmdb_id.is_some()
+                || patch.tvdb_id.is_some()
+                || patch.seasons.is_some()
+                || patch.profile_submitted.is_some()
+                || patch.profile_applied.is_some()
+                || patch.poster_url.is_some()
+                || patch.year.is_some()
+                || patch.requested_by.is_some()
+                || patch.seerr_request_id.is_some()
+                || patch.seerr_user_url.is_some()
+                || patch.arr_id.is_some()
+            {
+                audit.update_enrichment(patch);
             }
         }
     }

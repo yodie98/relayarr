@@ -293,21 +293,6 @@ pub(super) async fn probe_service(
         }
     };
     let mut out = Vec::new();
-    let st_online = client
-        .get(status_url)
-        .query(query)
-        .send()
-        .await
-        .ok()
-        .map(|r| r.status().as_u16());
-    out.push(json!({
-        "name": format!("{prefix} backend online"),
-        "ok": st_online.is_some(),
-        "detail": st_online.map(|s| format!("status {s}")).unwrap_or_else(|| "No response".to_string()),
-        "group": group,
-        "section": section,
-    }));
-
     let mut auth_q: Vec<(String, String)> = query
         .iter()
         .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
@@ -321,44 +306,64 @@ pub(super) async fn probe_service(
     if !auth_q.is_empty() {
         req = req.query(&auth_q);
     }
-    let mut st_auth: Option<u16> = None;
-    let mut ok = false;
-    let mut version: Option<String> = None;
-    if let Ok(r) = req.send().await {
-        let code = r.status().as_u16();
-        st_auth = Some(code);
-        if code == 200 {
-            if let Ok(j) = r.json::<Value>().await {
-                if tautulli_mode {
-                    ok = j
-                        .get("response")
-                        .and_then(|x| x.get("result"))
-                        .and_then(|v| v.as_str())
-                        == Some("success");
-                    if ok {
-                        version = j
+    let online_fut = async {
+        client
+            .get(status_url)
+            .query(query)
+            .send()
+            .await
+            .ok()
+            .map(|r| r.status().as_u16())
+    };
+    let auth_fut = async {
+        let mut st_auth: Option<u16> = None;
+        let mut ok = false;
+        let mut version: Option<String> = None;
+        if let Ok(r) = req.send().await {
+            let code = r.status().as_u16();
+            st_auth = Some(code);
+            if code == 200 {
+                if let Ok(j) = r.json::<Value>().await {
+                    if tautulli_mode {
+                        ok = j
                             .get("response")
-                            .and_then(|x| x.get("data"))
-                            .and_then(|x| x.get("tautulli_version"))
+                            .and_then(|x| x.get("result"))
                             .and_then(|v| v.as_str())
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_string);
-                    }
-                } else {
-                    ok = true;
-                    if matches!(prefix, "radarr" | "sonarr") {
-                        version = j
-                            .get("version")
-                            .and_then(|v| v.as_str())
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_string);
+                            == Some("success");
+                        if ok {
+                            version = j
+                                .get("response")
+                                .and_then(|x| x.get("data"))
+                                .and_then(|x| x.get("tautulli_version"))
+                                .and_then(|v| v.as_str())
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string);
+                        }
+                    } else {
+                        ok = true;
+                        if matches!(prefix, "radarr" | "sonarr") {
+                            version = j
+                                .get("version")
+                                .and_then(|v| v.as_str())
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string);
+                        }
                     }
                 }
             }
         }
-    }
+        (st_auth, ok, version)
+    };
+    let (st_online, (st_auth, ok, version)) = tokio::join!(online_fut, auth_fut);
+    out.push(json!({
+        "name": format!("{prefix} backend online"),
+        "ok": st_online.is_some(),
+        "detail": st_online.map(|s| format!("status {s}")).unwrap_or_else(|| "No response".to_string()),
+        "group": group,
+        "section": section,
+    }));
     let mut entry = json!({
         "name": format!("{prefix} api key"),
         "ok": ok,
@@ -385,81 +390,6 @@ pub(super) async fn ep_setup_check(
         return r;
     }
 
-    let mut checks: Vec<Value> = Vec::new();
-    if let Some(ref r) = rt.radarr {
-        checks.extend(
-            probe_service(
-                "radarr",
-                &format!("{}/system/status", r.upstream_url),
-                &r.backend_key,
-                "radarr",
-                "radarr",
-                &[],
-                None,
-                false,
-            )
-            .await,
-        );
-    } else {
-        checks.push(json!({
-            "name": "radarr configured",
-            "ok": false,
-            "detail": "Not configured — add URL & API key in Settings",
-            "group": "radarr",
-            "section": "radarr",
-        }));
-    }
-
-    if let Some(ref s) = rt.sonarr {
-        checks.extend(
-            probe_service(
-                "sonarr",
-                &format!("{}/system/status", s.upstream_url),
-                &s.backend_key,
-                "sonarr",
-                "sonarr",
-                &[],
-                None,
-                false,
-            )
-            .await,
-        );
-    } else {
-        checks.push(json!({
-            "name": "sonarr configured",
-            "ok": false,
-            "detail": "Not configured — add URL & API key in Settings",
-            "group": "sonarr",
-            "section": "sonarr",
-        }));
-    }
-
-    if let Some(ref t) = rt.tautulli {
-        checks.extend(
-            probe_service(
-                "tautulli",
-                &t.upstream_url,
-                &t.backend_key,
-                "tautulli",
-                "tautulli",
-                &[("cmd", "get_tautulli_info")],
-                Some("apikey"),
-                true,
-            )
-            .await,
-        );
-    } else {
-        checks.push(json!({
-            "name": "tautulli optional",
-            "ok": true,
-            "optional": true,
-            "configured": false,
-            "detail": "Not configured (optional)",
-            "group": "tautulli",
-            "section": "tautulli",
-        }));
-    }
-
     let (s_url, s_key, s_conf) = seerr_cfg(rt);
     let eligible: Vec<&str> = ["radarr", "sonarr", "tautulli"]
         .into_iter()
@@ -470,111 +400,204 @@ pub(super) async fn ep_setup_check(
             _ => false,
         })
         .collect();
-    if s_conf {
-        match crate::util::build_outbound_http_client(&s_url, 8.0).await {
-            Ok(client) => {
-                let r_status = client
-                    .get(format!("{s_url}/api/v1/status"))
-                    .send()
-                    .await
-                    .ok();
-                let st_online = r_status.as_ref().map(|r| r.status().as_u16());
-                let seerr_ver = if let Some(r) = r_status {
-                    if r.status().as_u16() == 200 {
-                        r.json::<Value>().await.ok().and_then(|j| {
-                            j.get("version")
-                                .and_then(|v| v.as_str())
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .map(str::to_string)
-                        })
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
-                let st_auth = client
-                    .get(format!("{s_url}/api/v1/settings/radarr"))
-                    .header("x-api-key", &s_key)
-                    .send()
-                    .await
-                    .ok()
-                    .map(|r| r.status().as_u16());
-                let mut online_entry = json!({
-                    "name": "seerr backend online",
-                    "ok": st_online.is_some(),
-                    "detail": st_online.map(|s| format!("status {s}")).unwrap_or_else(|| "No response".to_string()),
-                    "group": "seerr",
-                    "section": "seerr",
-                });
-                if let Some(v) = seerr_ver {
-                    online_entry["version"] = Value::String(v);
-                }
-                checks.push(online_entry);
-                checks.push(json!({
-                    "name": "seerr api key",
-                    "ok": st_auth == Some(200),
-                    "detail": st_auth.map(|s| format!("status {s}")).unwrap_or_else(|| "status None".to_string()),
-                    "group": "seerr",
-                    "section": "seerr",
-                }));
-                checks.extend(
-                    seerr_enrollment_checks(
-                        rt,
-                        &headers,
-                        &uri,
-                        &s_url,
-                        &s_key,
-                        st_auth == Some(200),
-                        &eligible,
-                    )
-                    .await,
-                );
-            }
-            Err(e) => {
-                checks.push(json!({
-                    "name": "seerr backend online",
-                    "ok": false,
-                    "detail": e,
-                    "group": "seerr",
-                    "section": "seerr",
-                }));
-                checks.push(json!({
-                    "name": "seerr api key",
-                    "ok": false,
-                    "detail": "Skipped (invalid or forbidden Seerr URL)",
-                    "group": "seerr",
-                    "section": "seerr",
-                }));
-                for svc in &eligible {
-                    checks.push(seerr_enrollment_row(svc, false, &e));
-                }
-            }
-        }
-    } else {
-        checks.push(json!({
-            "name": "seerr backend online",
-            "ok": false,
-            "detail": "Not set up",
-            "group": "seerr",
-            "section": "seerr",
-        }));
-        checks.push(json!({
-            "name": "seerr api key",
-            "ok": false,
-            "detail": "Not set up",
-            "group": "seerr",
-            "section": "seerr",
-        }));
-        for svc in &eligible {
-            checks.push(seerr_enrollment_row(
-                svc,
+
+    let radarr_fut = async {
+        if let Some(ref r) = rt.radarr {
+            probe_service(
+                "radarr",
+                &format!("{}/system/status", r.upstream_url),
+                &r.backend_key,
+                "radarr",
+                "radarr",
+                &[],
+                None,
                 false,
-                "Set the Seerr URL and API key first",
-            ));
+            )
+            .await
+        } else {
+            vec![json!({
+                "name": "radarr configured",
+                "ok": false,
+                "detail": "Not configured — add URL & API key in Settings",
+                "group": "radarr",
+                "section": "radarr",
+            })]
         }
-    }
+    };
+
+    let sonarr_fut = async {
+        if let Some(ref s) = rt.sonarr {
+            probe_service(
+                "sonarr",
+                &format!("{}/system/status", s.upstream_url),
+                &s.backend_key,
+                "sonarr",
+                "sonarr",
+                &[],
+                None,
+                false,
+            )
+            .await
+        } else {
+            vec![json!({
+                "name": "sonarr configured",
+                "ok": false,
+                "detail": "Not configured — add URL & API key in Settings",
+                "group": "sonarr",
+                "section": "sonarr",
+            })]
+        }
+    };
+
+    let tautulli_fut = async {
+        if let Some(ref t) = rt.tautulli {
+            probe_service(
+                "tautulli",
+                &t.upstream_url,
+                &t.backend_key,
+                "tautulli",
+                "tautulli",
+                &[("cmd", "get_tautulli_info")],
+                Some("apikey"),
+                true,
+            )
+            .await
+        } else {
+            vec![json!({
+                "name": "tautulli optional",
+                "ok": true,
+                "optional": true,
+                "configured": false,
+                "detail": "Not configured (optional)",
+                "group": "tautulli",
+                "section": "tautulli",
+            })]
+        }
+    };
+
+    let seerr_fut = async {
+        let mut out: Vec<Value> = Vec::new();
+        if s_conf {
+            match crate::util::build_outbound_http_client(&s_url, 8.0).await {
+                Ok(client) => {
+                    let status_fut = async {
+                        let r_status = client
+                            .get(format!("{s_url}/api/v1/status"))
+                            .send()
+                            .await
+                            .ok();
+                        let st_online = r_status.as_ref().map(|r| r.status().as_u16());
+                        let seerr_ver = if let Some(r) = r_status {
+                            if r.status().as_u16() == 200 {
+                                r.json::<Value>().await.ok().and_then(|j| {
+                                    j.get("version")
+                                        .and_then(|v| v.as_str())
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                        .map(str::to_string)
+                                })
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+                        (st_online, seerr_ver)
+                    };
+                    let auth_fut = async {
+                        client
+                            .get(format!("{s_url}/api/v1/settings/radarr"))
+                            .header("x-api-key", &s_key)
+                            .send()
+                            .await
+                            .ok()
+                            .map(|r| r.status().as_u16())
+                    };
+                    let ((st_online, seerr_ver), st_auth) = tokio::join!(status_fut, auth_fut);
+                    let mut online_entry = json!({
+                        "name": "seerr backend online",
+                        "ok": st_online.is_some(),
+                        "detail": st_online.map(|s| format!("status {s}")).unwrap_or_else(|| "No response".to_string()),
+                        "group": "seerr",
+                        "section": "seerr",
+                    });
+                    if let Some(v) = seerr_ver {
+                        online_entry["version"] = Value::String(v);
+                    }
+                    out.push(online_entry);
+                    out.push(json!({
+                        "name": "seerr api key",
+                        "ok": st_auth == Some(200),
+                        "detail": st_auth.map(|s| format!("status {s}")).unwrap_or_else(|| "status None".to_string()),
+                        "group": "seerr",
+                        "section": "seerr",
+                    }));
+                    out.extend(
+                        seerr_enrollment_checks(
+                            rt,
+                            &headers,
+                            &uri,
+                            &s_url,
+                            &s_key,
+                            st_auth == Some(200),
+                            &eligible,
+                        )
+                        .await,
+                    );
+                }
+                Err(e) => {
+                    out.push(json!({
+                        "name": "seerr backend online",
+                        "ok": false,
+                        "detail": e,
+                        "group": "seerr",
+                        "section": "seerr",
+                    }));
+                    out.push(json!({
+                        "name": "seerr api key",
+                        "ok": false,
+                        "detail": "Skipped (invalid or forbidden Seerr URL)",
+                        "group": "seerr",
+                        "section": "seerr",
+                    }));
+                    for svc in &eligible {
+                        out.push(seerr_enrollment_row(svc, false, &e));
+                    }
+                }
+            }
+        } else {
+            out.push(json!({
+                "name": "seerr backend online",
+                "ok": false,
+                "detail": "Not set up",
+                "group": "seerr",
+                "section": "seerr",
+            }));
+            out.push(json!({
+                "name": "seerr api key",
+                "ok": false,
+                "detail": "Not set up",
+                "group": "seerr",
+                "section": "seerr",
+            }));
+            for svc in &eligible {
+                out.push(seerr_enrollment_row(
+                    svc,
+                    false,
+                    "Set the Seerr URL and API key first",
+                ));
+            }
+        }
+        out
+    };
+
+    let (radarr_checks, sonarr_checks, tautulli_checks, seerr_checks) =
+        tokio::join!(radarr_fut, sonarr_fut, tautulli_fut, seerr_fut);
+    let mut checks: Vec<Value> = Vec::new();
+    checks.extend(radarr_checks);
+    checks.extend(sonarr_checks);
+    checks.extend(tautulli_checks);
+    checks.extend(seerr_checks);
 
     match (rt.rules_store.get("radarr"), rt.rules_store.get("sonarr")) {
         (Ok(rr), Ok(sr)) => {
