@@ -299,7 +299,7 @@ function ServiceCard({ name, view, envManaged, savedRoots, effectiveRoots, onSav
 }
 
 function ApiActionsCard({ service }: { service: string }) {
-  const [rows, setRows] = useState<any[] | null>(null);
+  const [rows, setRows] = useState<any[] | null>(() => api.peek.actions(service)?.actions ?? null);
   const [busyId, setBusyId] = useState<string>("");
   const meta = SERVICES[service];
 
@@ -312,7 +312,10 @@ function ApiActionsCard({ service }: { service: string }) {
       setRows([]);
     }
   }
-  useEffect(() => { setRows(null); load(); }, [service]);
+  useEffect(() => {
+    setRows(api.peek.actions(service)?.actions ?? null);
+    load();
+  }, [service]);
 
   async function updateAction(id: string, patch: { enabled?: boolean; notify?: boolean }) {
     setBusyId(id);

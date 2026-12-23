@@ -1,4 +1,4 @@
-import { Component, Suspense, lazy, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Component, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ThemeProvider } from "next-themes";
 import { Activity, CircleFadingArrowUp, LayoutDashboard, Search, Settings2 } from "lucide-react";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
@@ -25,27 +25,33 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { NavUser } from "@/components/nav-user";
 import { RelayarrLogo } from "@/components/RelayarrLogo";
 import { Skeleton } from "@/components/ui/skeleton";
-import { api, type SessionInfo } from "@/api";
+import { api, readSavedActivityPageSize, type SessionInfo } from "@/api";
 import { handleOidcCallback } from "@/oidc";
 import { resolveProvider } from "@/oidcProviders";
 import { Login } from "@/pages/Login";
 import { StatusPage } from "@/pages/Dashboard";
+import { RulesPage } from "@/pages/Rules";
+import { ActivityPage } from "@/pages/Activity";
+import { SettingsPage } from "@/pages/Settings";
+import { CommandPalette } from "@/components/CommandPalette";
 
-const loadRulesPage = () => import("@/pages/Rules");
-const loadActivityPage = () => import("@/pages/Activity");
-const loadSettingsPage = () => import("@/pages/Settings");
-const loadCommandPalette = () => import("@/components/CommandPalette");
-
-const RulesPage = lazy(() => loadRulesPage().then((m) => ({ default: m.RulesPage })));
-const ActivityPage = lazy(() => loadActivityPage().then((m) => ({ default: m.ActivityPage })));
-const SettingsPage = lazy(() => loadSettingsPage().then((m) => ({ default: m.SettingsPage })));
-const CommandPalette = lazy(() => loadCommandPalette().then((m) => ({ default: m.CommandPalette })));
-
-function prefetchTab(tabId?: string) {
-  if (!tabId || tabId === "activity") void loadActivityPage();
-  if (!tabId || tabId === "rules") void loadRulesPage();
-  if (!tabId || tabId === "settings") void loadSettingsPage();
-  if (!tabId) void loadCommandPalette();
+function warmAdminCache() {
+  const pageSize = readSavedActivityPageSize();
+  // Warm lightweight local endpoints and Activity page 1 so first tab switches render immediately.
+  if (!api.peek.settings()) void api.settings().catch(() => {});
+  if (!api.peek.rules()) void api.rules().catch(() => {});
+  if (!api.peek.apiKeys()) void api.apiKeys().catch(() => {});
+  if (!api.peek.audit("success,denied,auth-failed", pageSize, { caller: "radarr,sonarr,tautulli,unknown" })) {
+    void api
+      .audit("success,denied,auth-failed", pageSize, { caller: "radarr,sonarr,tautulli,unknown" })
+      .catch(() => {});
+  }
+  for (const svc of ["radarr", "sonarr", "tautulli"]) {
+    if (!api.peek.actions(svc)) void api.actions(svc).catch(() => {});
+  }
+  for (const svc of ["radarr", "sonarr"]) {
+    if (!api.peek.profiles(svc)) void api.profiles(svc).catch(() => {});
+  }
 }
 
 const ICON = "/admin/ui/relayarr-icon.png";
@@ -278,10 +284,10 @@ export default function App() {
     if (!session?.authenticated) return;
     const win = window as Window & { requestIdleCallback?: (cb: () => void) => number; cancelIdleCallback?: (id: number) => void };
     if (win.requestIdleCallback) {
-      const id = win.requestIdleCallback(() => prefetchTab());
+      const id = win.requestIdleCallback(() => warmAdminCache());
       return () => win.cancelIdleCallback?.(id);
     }
-    const id = setTimeout(() => prefetchTab(), 150);
+    const id = setTimeout(() => warmAdminCache(), 100);
     return () => clearTimeout(id);
   }, [session?.authenticated]);
 
@@ -339,8 +345,6 @@ export default function App() {
                     <SidebarMenuButton
                       isActive={tab === item.id}
                       tooltip={item.label}
-                      onMouseEnter={() => prefetchTab(item.id)}
-                      onFocus={() => prefetchTab(item.id)}
                       onClick={() => navigate({ tab: item.id as TabId })}
                     >
                       <item.icon />
@@ -407,7 +411,6 @@ export default function App() {
               the whole shell here remounted the sidebar on every tab switch, resetting
               --sidebar-width to the 16rem default before the saved width re-applied. */}
           <PanelErrorBoundary key={tab}>
-            <Suspense fallback={<div className="flex flex-col gap-4" aria-busy="true" aria-label="Loading page"><Skeleton className="h-12 w-full rounded-xl" /><Skeleton className="h-64 w-full rounded-xl" /></div>}>
             {tab === "status" && (
               <StatusPage
                 onNavigate={(t) => navigate({ tab: t as TabId })}
@@ -444,22 +447,19 @@ export default function App() {
                 }}
               />
             )}
-            </Suspense>
           </PanelErrorBoundary>
         </main>
       </SidebarInset>
       <SidebarResizeHandle />
       {cmdOpen && (
-        <Suspense fallback={null}>
-          <CommandPalette
-            open={cmdOpen}
-            onOpenChange={setCmdOpen}
-            nav={{
-              onTab: (t, extra) => navigate({ tab: t, ...(extra || {}) }),
-              onPreviewTitle: (svc, id) => navigate({ tab: "rules", rulesService: svc, previewId: id }),
-            }}
-          />
-        </Suspense>
+        <CommandPalette
+          open={cmdOpen}
+          onOpenChange={setCmdOpen}
+          nav={{
+            onTab: (t, extra) => navigate({ tab: t, ...(extra || {}) }),
+            onPreviewTitle: (svc, id) => navigate({ tab: "rules", rulesService: svc, previewId: id }),
+          }}
+        />
       )}
       <Toaster richColors position="bottom-right" mobileOffset={{ left: 16, right: 16, bottom: 16 }} />
     </SidebarProvider>
