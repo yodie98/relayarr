@@ -31,7 +31,7 @@ use crate::auth::{
     make_session_token, resolve_principal, trust_proxy_headers,
 };
 use crate::mcp::{McpClient, handle_rpc};
-use crate::metadata::{MetadataClassifier, build_http_client};
+use crate::metadata::MetadataClassifier;
 use crate::policy::load_policy;
 use crate::rules::{evaluate, radarr_context, sonarr_context, validate_rule, validate_rules};
 use crate::runtime::{ActiveGateway, GatewayRuntime, GatewayState};

@@ -471,65 +471,87 @@ pub(super) async fn ep_setup_check(
         })
         .collect();
     if s_conf {
-        let client = build_http_client(8.0);
-        let r_status = client
-            .get(format!("{s_url}/api/v1/status"))
-            .send()
-            .await
-            .ok();
-        let st_online = r_status.as_ref().map(|r| r.status().as_u16());
-        let seerr_ver = if let Some(r) = r_status {
-            if r.status().as_u16() == 200 {
-                r.json::<Value>().await.ok().and_then(|j| {
-                    j.get("version")
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string)
-                })
-            } else {
-                None
+        match crate::util::build_outbound_http_client(&s_url, 8.0).await {
+            Ok(client) => {
+                let r_status = client
+                    .get(format!("{s_url}/api/v1/status"))
+                    .send()
+                    .await
+                    .ok();
+                let st_online = r_status.as_ref().map(|r| r.status().as_u16());
+                let seerr_ver = if let Some(r) = r_status {
+                    if r.status().as_u16() == 200 {
+                        r.json::<Value>().await.ok().and_then(|j| {
+                            j.get("version")
+                                .and_then(|v| v.as_str())
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string)
+                        })
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                let st_auth = client
+                    .get(format!("{s_url}/api/v1/settings/radarr"))
+                    .header("x-api-key", &s_key)
+                    .send()
+                    .await
+                    .ok()
+                    .map(|r| r.status().as_u16());
+                let mut online_entry = json!({
+                    "name": "seerr backend online",
+                    "ok": st_online.is_some(),
+                    "detail": st_online.map(|s| format!("status {s}")).unwrap_or_else(|| "No response".to_string()),
+                    "group": "seerr",
+                    "section": "seerr",
+                });
+                if let Some(v) = seerr_ver {
+                    online_entry["version"] = Value::String(v);
+                }
+                checks.push(online_entry);
+                checks.push(json!({
+                    "name": "seerr api key",
+                    "ok": st_auth == Some(200),
+                    "detail": st_auth.map(|s| format!("status {s}")).unwrap_or_else(|| "status None".to_string()),
+                    "group": "seerr",
+                    "section": "seerr",
+                }));
+                checks.extend(
+                    seerr_enrollment_checks(
+                        rt,
+                        &headers,
+                        &uri,
+                        &s_url,
+                        &s_key,
+                        st_auth == Some(200),
+                        &eligible,
+                    )
+                    .await,
+                );
             }
-        } else {
-            None
-        };
-        let st_auth = client
-            .get(format!("{s_url}/api/v1/settings/radarr"))
-            .header("x-api-key", &s_key)
-            .send()
-            .await
-            .ok()
-            .map(|r| r.status().as_u16());
-        let mut online_entry = json!({
-            "name": "seerr backend online",
-            "ok": st_online.is_some(),
-            "detail": st_online.map(|s| format!("status {s}")).unwrap_or_else(|| "No response".to_string()),
-            "group": "seerr",
-            "section": "seerr",
-        });
-        if let Some(v) = seerr_ver {
-            online_entry["version"] = Value::String(v);
+            Err(e) => {
+                checks.push(json!({
+                    "name": "seerr backend online",
+                    "ok": false,
+                    "detail": e,
+                    "group": "seerr",
+                    "section": "seerr",
+                }));
+                checks.push(json!({
+                    "name": "seerr api key",
+                    "ok": false,
+                    "detail": "Skipped (invalid or forbidden Seerr URL)",
+                    "group": "seerr",
+                    "section": "seerr",
+                }));
+                for svc in &eligible {
+                    checks.push(seerr_enrollment_row(svc, false, &e));
+                }
+            }
         }
-        checks.push(online_entry);
-        checks.push(json!({
-            "name": "seerr api key",
-            "ok": st_auth == Some(200),
-            "detail": st_auth.map(|s| format!("status {s}")).unwrap_or_else(|| "status None".to_string()),
-            "group": "seerr",
-            "section": "seerr",
-        }));
-        checks.extend(
-            seerr_enrollment_checks(
-                rt,
-                &headers,
-                &uri,
-                &s_url,
-                &s_key,
-                st_auth == Some(200),
-                &eligible,
-            )
-            .await,
-        );
     } else {
         checks.push(json!({
             "name": "seerr backend online",

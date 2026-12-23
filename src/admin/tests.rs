@@ -442,4 +442,141 @@ mod seerr_enrollment_tests {
         assert!(oidc_check2.get("warning").is_none());
         assert_eq!(oidc_check2["detail"], "Relayarr allowlist active");
     }
+
+    #[tokio::test]
+    async fn api_key_cannot_modify_admin_oidc_or_redirect_saved_credentials() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tempfile::TempDir;
+        use tower::ServiceExt;
+
+        let dir = TempDir::new().unwrap();
+        let admin_key = "a".repeat(32);
+        let mut env = HashMap::new();
+        env.insert(
+            "RELAYARR_STATE_DIR".into(),
+            dir.path().to_string_lossy().to_string(),
+        );
+        env.insert("RELAYARR_ADMIN_KEY".into(), admin_key.clone());
+
+        let state = Arc::new(GatewayState::new(env).expect("gateway init"));
+        let api_key = {
+            let active = state.current();
+            let cfg = active.runtime.admin.as_ref().unwrap().read().await;
+            let (_, plaintext) = cfg
+                .api_key_store
+                .as_ref()
+                .unwrap()
+                .create("automation", "full")
+                .unwrap();
+            plaintext
+        };
+
+        // Seed Seerr and Radarr URLs + keys via full admin key first.
+        let seed_resp = build_admin_router(Arc::clone(&state))
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/admin/api/settings")
+                    .header("X-Relayarr-Admin-Key", &admin_key)
+                    .header(http::header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({
+                            "seerr": { "url": "http://127.0.0.1:5055", "api_key": "s".repeat(24) },
+                            "services": {
+                                "radarr": {
+                                    "url": "http://127.0.0.1:7878/api/v3",
+                                    "backend_key": "b".repeat(32)
+                                }
+                            }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(seed_resp.status(), StatusCode::OK);
+
+        // API key cannot change admin.oidc_* or clear admin.
+        for patch in [
+            json!({ "admin": { "oidc_issuer": "https://evil.example.com" } }),
+            json!({ "admin": { "oidc_allowed_users": "attacker@example.com" } }),
+            json!({ "admin": null }),
+            json!({ "gateway": null }),
+            json!({ "seerr": { "url": "http://127.0.0.1:5056" } }),
+            json!({ "services": { "radarr": { "url": "http://127.0.0.1:7879/api/v3" } } }),
+        ] {
+            let resp = build_admin_router(Arc::clone(&state))
+                .oneshot(
+                    Request::builder()
+                        .method(Method::PUT)
+                        .uri("/admin/api/settings")
+                        .header(http::header::AUTHORIZATION, format!("Bearer {api_key}"))
+                        .header(http::header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(patch.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::FORBIDDEN,
+                "expected 403 for patch {patch}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn successful_login_resets_login_rate_limiter() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tempfile::TempDir;
+        use tower::ServiceExt;
+
+        let dir = TempDir::new().unwrap();
+        let mut env = HashMap::new();
+        env.insert(
+            "RELAYARR_STATE_DIR".into(),
+            dir.path().to_string_lossy().to_string(),
+        );
+        env.insert("RELAYARR_ADMIN_PASSWORD".into(), "correct-horse-9".into());
+
+        let state = Arc::new(GatewayState::new(env).expect("gateway init"));
+        let peer: SocketAddr = "127.0.0.1:55555".parse().unwrap();
+
+        for _ in 0..3 {
+            state
+                .login_limiter
+                .record_failure(Some(peer), &HeaderMap::new());
+        }
+
+        let mut req = Request::builder()
+            .method(Method::POST)
+            .uri("/admin/api/auth/login")
+            .header(http::header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({ "password": "correct-horse-9" }).to_string(),
+            ))
+            .unwrap();
+        req.extensions_mut().insert(ConnectInfo(peer));
+
+        let resp = build_admin_router(Arc::clone(&state))
+            .oneshot(req)
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // After reset, 7 more failures must not trigger rate limit (threshold is 8).
+        for _ in 0..7 {
+            state
+                .login_limiter
+                .record_failure(Some(peer), &HeaderMap::new());
+        }
+        assert!(
+            !state
+                .login_limiter
+                .is_limited(Some(peer), &HeaderMap::new())
+        );
+    }
 }

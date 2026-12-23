@@ -181,6 +181,7 @@ pub(super) async fn ep_login(
         state.login_limiter.record_failure(peer_addr, &headers);
         return json_err(StatusCode::UNAUTHORIZED, "invalid credentials");
     }
+    state.login_limiter.reset(peer_addr, &headers);
     let token = {
         let cfg = admin_lock.read().await;
         make_session_token(&cfg.session_secret, "admin", SESSION_TTL)
