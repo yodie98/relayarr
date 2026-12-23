@@ -103,11 +103,19 @@ function groupSummary(_groupId: string, checks: any[]): string {
 }
 
 export function SetupCheckPanel({ onJump }: { onJump?: (section: string) => void }) {
-  const [checks, setChecks] = useState<any[] | null>(null);
-  const [buildInfo, setBuildInfo] = useState<{ version?: string; revision?: string } | null>(null);
+  const cachedChecks = api.peek.setupCheck()?.checks ?? null;
+  const cachedStatus = api.peek.status();
+  const [checks, setChecks] = useState<any[] | null>(() => cachedChecks);
+  const [buildInfo, setBuildInfo] = useState<{ version?: string; revision?: string } | null>(() =>
+    cachedStatus?.version ? { version: cachedStatus.version, revision: cachedStatus.revision } : null
+  );
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [open, setOpen] = useState<Record<string, boolean>>({});
+  const [open, setOpen] = useState<Record<string, boolean>>(() =>
+    cachedChecks
+      ? Object.fromEntries(GROUPS.map((g) => [g.id, cachedChecks.some((c: any) => groupOf(c) === g.id && !c.ok)]))
+      : {}
+  );
 
   async function load() {
     setLoading(true);

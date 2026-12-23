@@ -18,6 +18,42 @@ export interface SearchHit {
 }
 
 const TOKEN_KEY = "relayarr_oidc_access_token";
+const READ_CACHE = new Map<string, { at: number; data: unknown }>();
+const READ_CACHE_MAX = 64;
+
+function cacheGet<T>(path: string): T | null {
+  const hit = READ_CACHE.get(path);
+  return hit ? (hit.data as T) : null;
+}
+
+function cacheSet(path: string, data: unknown) {
+  if (READ_CACHE.size >= READ_CACHE_MAX && !READ_CACHE.has(path)) {
+    const oldest = READ_CACHE.keys().next().value;
+    if (oldest !== undefined) READ_CACHE.delete(oldest);
+  }
+  READ_CACHE.set(path, { at: Date.now(), data });
+}
+
+export function clearApiCache() {
+  READ_CACHE.clear();
+}
+
+function auditPath(
+  kind?: string,
+  limit = 100,
+  filters?: { method?: string; caller?: string; q?: string; offset?: number; since?: number; until?: number; upgraded?: boolean },
+): string {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (kind) params.set("kind", kind);
+  if (filters?.method) params.set("method", filters.method);
+  if (filters?.caller) params.set("caller", filters.caller);
+  if (filters?.q) params.set("q", filters.q);
+  if (filters?.offset) params.set("offset", String(filters.offset));
+  if (filters?.since) params.set("since", String(filters.since));
+  if (filters?.until) params.set("until", String(filters.until));
+  if (filters?.upgraded !== undefined) params.set("upgraded", filters.upgraded ? "1" : "0");
+  return `/admin/api/audit?${params.toString()}`;
+}
 
 export function getOidcToken(): string | null {
   try {
@@ -37,6 +73,7 @@ export function setOidcToken(token: string | null) {
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const method = (init.method || "GET").toUpperCase();
   const headers: Record<string, string> = { ...(init.headers as Record<string, string>) };
   const token = getOidcToken();
   if (token && !headers["Authorization"]) headers["Authorization"] = `Bearer ${token}`;
@@ -52,10 +89,16 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!res.ok) {
     if (res.status === 401 && token) {
       setOidcToken(null);
+      clearApiCache();
       window.dispatchEvent(new Event("relayarr:auth-expired"));
     }
     const msg = (data as { error?: string; message?: string })?.error || (data as { message?: string })?.message || res.statusText;
     throw new Error(`${res.status}: ${msg}`);
+  }
+  if (method === "GET") {
+    cacheSet(path, data);
+  } else {
+    clearApiCache();
   }
   return data as T;
 }
@@ -68,11 +111,24 @@ export const api = {
     request("/admin/api/auth/login", { method: "POST", body: JSON.stringify({ password }) }),
   logout: async () => {
     setOidcToken(null);
+    clearApiCache();
     try {
       await request("/admin/api/auth/logout", { method: "POST" });
     } catch {
       /* already logged out */
     }
+  },
+  peek: {
+    status: () => cacheGet<any>("/admin/api/status"),
+    setupCheck: () => cacheGet<any>("/admin/api/setup-check"),
+    settings: () => cacheGet<any>("/admin/api/settings"),
+    rules: (service?: string) => cacheGet<any>(service ? `/admin/api/rules?service=${service}` : "/admin/api/rules"),
+    profiles: (service: string) => cacheGet<any>(`/admin/api/profiles?service=${service}`),
+    audit: (
+      kind?: string,
+      limit = 100,
+      filters?: { method?: string; caller?: string; q?: string; offset?: number; since?: number; until?: number; upgraded?: boolean },
+    ) => cacheGet<any>(auditPath(kind, limit, filters)),
   },
   status: () => request<any>("/admin/api/status"),
   setupCheck: () => request<any>("/admin/api/setup-check"),
@@ -80,18 +136,7 @@ export const api = {
     kind?: string,
     limit = 100,
     filters?: { method?: string; caller?: string; q?: string; offset?: number; since?: number; until?: number; upgraded?: boolean },
-  ) => {
-    const params = new URLSearchParams({ limit: String(limit) });
-    if (kind) params.set("kind", kind);
-    if (filters?.method) params.set("method", filters.method);
-    if (filters?.caller) params.set("caller", filters.caller);
-    if (filters?.q) params.set("q", filters.q);
-    if (filters?.offset) params.set("offset", String(filters.offset));
-    if (filters?.since) params.set("since", String(filters.since));
-    if (filters?.until) params.set("until", String(filters.until));
-    if (filters?.upgraded !== undefined) params.set("upgraded", filters.upgraded ? "1" : "0");
-    return request<any>(`/admin/api/audit?${params.toString()}`);
-  },
+  ) => request<any>(auditPath(kind, limit, filters)),
   testNotify: (channel?: string) =>
     request<any>("/admin/api/notifications/test", { method: "POST", body: JSON.stringify(channel ? { channel } : {}) }),
   seerrKey: (service: string) => request<any>("/admin/api/settings/seerr-key", { method: "POST", body: JSON.stringify({ service }) }),

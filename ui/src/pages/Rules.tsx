@@ -1077,44 +1077,57 @@ function SortableRuleRow({ rule, service, stat, onEdit, onDelete, onDuplicate, o
 }
 
 function RulesPanel({ service, initialPreviewId, onCountChange }: { service: "radarr" | "sonarr"; initialPreviewId?: number; onCountChange?: (n: number) => void }) {
-  const [rules, setRules] = useState<any[]>([]);
-  const [stats, setStats] = useState<Record<string, { hits: number; last_ts: number }>>({});
-  const [profiles, setProfiles] = useState<any[]>([]);
-  const [rootFolders, setRootFolders] = useState<string[]>([]);
+  const cachedRules = api.peek.rules(service);
+  const [rules, setRules] = useState<any[]>(() => (cachedRules?.rules ? [...cachedRules.rules].sort(byPriority) : []));
+  const [stats, setStats] = useState<Record<string, { hits: number; last_ts: number }>>(() => cachedRules?.stats || {});
+  const [profiles, setProfiles] = useState<any[]>(() => api.peek.profiles(service)?.profiles || []);
+  const [rootFolders, setRootFolders] = useState<string[]>(() => {
+    const eff = api.peek.settings()?.roots_effective?.[service];
+    return Array.isArray(eff) ? eff : [];
+  });
   const [dialogOpen, setDialogOpen] = useState(false);
   const [testOpen, setTestOpen] = useState(false);
   const [editing, setEditing] = useState<any | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<any | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !cachedRules);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
 
   async function load() {
-    setLoading(true);
-    try {
-      const [r, p, s] = await Promise.all([
-        api.rules(service),
-        api.profiles(service),
-        api.settings().catch(() => null),
-      ]);
-      setRules([...(r.rules || [])].sort(byPriority));
-      setStats(r.stats || {});
-      setLoadError(
-        r.load_error
-          ? (r.load_error_detail || "rules.json could not be parsed or read; serving backup or failing closed.")
-          : null
-      );
-      setProfiles(p.profiles || []);
-      const effRoots = s?.roots_effective?.[service] || [];
-      setRootFolders(Array.isArray(effRoots) ? effRoots : []);
-    } catch (e) {
-      toast.error(String(e));
-    } finally {
+    const peek = api.peek.rules(service);
+    if (peek?.rules) {
+      setRules([...peek.rules].sort(byPriority));
+      setStats(peek.stats || {});
       setLoading(false);
+    } else {
+      setLoading(true);
     }
+    // Load local rules independently so slow upstream profile lookups never block the table.
+    api.rules(service)
+      .then((r) => {
+        setRules([...(r.rules || [])].sort(byPriority));
+        setStats(r.stats || {});
+        setLoadError(
+          r.load_error
+            ? (r.load_error_detail || "rules.json could not be parsed or read; serving backup or failing closed.")
+            : null
+        );
+      })
+      .catch((e) => toast.error(String(e)))
+      .finally(() => setLoading(false));
+
+    api.profiles(service)
+      .then((p) => setProfiles(p.profiles || []))
+      .catch(() => {});
+    api.settings()
+      .then((s) => {
+        const effRoots = s?.roots_effective?.[service] || [];
+        setRootFolders(Array.isArray(effRoots) ? effRoots : []);
+      })
+      .catch(() => {});
   }
   useEffect(() => { load(); }, [service]);
   useEffect(() => { onCountChange?.(rules.length); }, [rules.length]);

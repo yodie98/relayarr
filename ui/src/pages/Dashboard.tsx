@@ -34,11 +34,15 @@ export function StatusPage({ onNavigate, onOpenService, onTestTitle }: {
   onOpenService?: (service: string) => void;
   onTestTitle?: (service: "radarr" | "sonarr", id: number) => void;
 } = {}) {
-  const [data, setData] = useState<any>(null);
-  const [checks, setChecks] = useState<any[] | null>(null);
-  const [recentRequests, setRecentRequests] = useState<any[] | null>(null);
-  const [recentBlocked, setRecentBlocked] = useState<any[]>([]);
-  const [ruleStats, setRuleStats] = useState<{ enabled: number; total: number } | null>(null);
+  const [data, setData] = useState<any>(() => api.peek.status());
+  const [checks, setChecks] = useState<any[] | null>(() => api.peek.setupCheck()?.checks ?? null);
+  const [recentRequests, setRecentRequests] = useState<any[] | null>(() => api.peek.audit("success", 5, { caller: "radarr,sonarr" })?.events ?? null);
+  const [recentBlocked, setRecentBlocked] = useState<any[]>(() => api.peek.audit("denied,auth-failed", 5)?.events ?? []);
+  const [ruleStats, setRuleStats] = useState<{ enabled: number; total: number } | null>(() => {
+    const all = api.peek.rules()?.rules;
+    if (!Array.isArray(all)) return null;
+    return { enabled: all.filter((x: any) => x.enabled !== false).length, total: all.length };
+  });
   const [selectedEvent, setSelectedEvent] = useState<any | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -52,34 +56,21 @@ export function StatusPage({ onNavigate, onOpenService, onTestTitle }: {
     api.audit("denied,auth-failed", 5)
       .then((r) => setRecentBlocked(r.events || []))
       .catch(() => setRecentBlocked([]));
-    Promise.all([api.rules("radarr"), api.rules("sonarr")])
-      .then(([r, s]) => {
-        const all = [...(r.rules || []), ...(s.rules || [])];
+    api.rules()
+      .then((r) => {
+        const all = r.rules || [];
         setRuleStats({ enabled: all.filter((x: any) => x.enabled !== false).length, total: all.length });
       })
       .catch(() => setRuleStats(null));
   }, []);
 
-  if (error) return <p className="text-sm text-destructive">Status could not be loaded. {error}</p>;
-  if (!data) {
-    return (
-      <div className="flex flex-col gap-6" aria-busy="true" aria-label="Loading status">
-        <Skeleton className="h-12 w-full rounded-xl" />
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <Skeleton className="h-28 w-full rounded-xl" />
-          <Skeleton className="h-28 w-full rounded-xl" />
-          <Skeleton className="h-28 w-full rounded-xl" />
-          <Skeleton className="h-28 w-full rounded-xl" />
-        </div>
-        <Skeleton className="h-64 w-full rounded-xl" />
-      </div>
-    );
-  }
+  if (error && !data) return <p className="text-sm text-destructive">Status could not be loaded. {error}</p>;
 
-  const enabledRules = ruleStats?.enabled ?? data.rules_count ?? 0;
-  const totalRules = ruleStats?.total ?? data.rules_count ?? 0;
-  const alertsOn = !!data.notifications_configured;
-  const act7 = data.activity_7d || { days: 7, total: 0, upgraded: 0, kept: 0, blocked: 0 };
+  const statusReady = data !== null;
+  const enabledRules = ruleStats?.enabled ?? data?.rules_count ?? 0;
+  const totalRules = ruleStats?.total ?? data?.rules_count ?? 0;
+  const alertsOn = !!data?.notifications_configured;
+  const act7 = data?.activity_7d || { days: 7, total: 0, upgraded: 0, kept: 0, blocked: 0 };
   const upgradePct = act7.total > 0 ? Math.round((act7.upgraded / act7.total) * 100) : null;
 
   const isOptionalUnconfigured = (c: any) =>
@@ -172,10 +163,16 @@ export function StatusPage({ onNavigate, onOpenService, onTestTitle }: {
             <Activity className="size-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">{act7.total}</div>
-            <p className="text-xs text-muted-foreground">
-              {act7.upgraded} upgraded · {act7.kept} kept · {act7.blocked} blocked
-            </p>
+            {statusReady ? (
+              <>
+                <div className="text-2xl font-bold">{act7.total}</div>
+                <p className="text-xs text-muted-foreground">
+                  {act7.upgraded} upgraded · {act7.kept} kept · {act7.blocked} blocked
+                </p>
+              </>
+            ) : (
+              <div className="flex flex-col gap-1.5" aria-busy="true"><Skeleton className="h-7 w-16 rounded-md" /><Skeleton className="h-3.5 w-32 rounded-md" /></div>
+            )}
           </CardContent>
         </Card>
 
@@ -185,10 +182,16 @@ export function StatusPage({ onNavigate, onOpenService, onTestTitle }: {
             <Sparkles className="size-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">{upgradePct !== null ? `${upgradePct}%` : "—"}</div>
-            <p className="text-xs text-muted-foreground">
-              {act7.total > 0 ? `${act7.upgraded} of ${act7.total} requests` : "No requests yet"}
-            </p>
+            {statusReady ? (
+              <>
+                <div className="text-2xl font-bold">{upgradePct !== null ? `${upgradePct}%` : "—"}</div>
+                <p className="text-xs text-muted-foreground">
+                  {act7.total > 0 ? `${act7.upgraded} of ${act7.total} requests` : "No requests yet"}
+                </p>
+              </>
+            ) : (
+              <div className="flex flex-col gap-1.5" aria-busy="true"><Skeleton className="h-7 w-16 rounded-md" /><Skeleton className="h-3.5 w-28 rounded-md" /></div>
+            )}
           </CardContent>
         </Card>
 
@@ -198,13 +201,19 @@ export function StatusPage({ onNavigate, onOpenService, onTestTitle }: {
             <CircleFadingArrowUp className="size-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">
-              {enabledRules}
-              <span className="text-sm font-normal text-muted-foreground"> / {totalRules}</span>
-            </div>
-            <p className="text-xs text-muted-foreground">
-              Evaluated in priority order
-            </p>
+            {statusReady || ruleStats ? (
+              <>
+                <div className="text-2xl font-bold">
+                  {enabledRules}
+                  <span className="text-sm font-normal text-muted-foreground"> / {totalRules}</span>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Evaluated in priority order
+                </p>
+              </>
+            ) : (
+              <div className="flex flex-col gap-1.5" aria-busy="true"><Skeleton className="h-7 w-16 rounded-md" /><Skeleton className="h-3.5 w-28 rounded-md" /></div>
+            )}
           </CardContent>
         </Card>
 
@@ -214,12 +223,18 @@ export function StatusPage({ onNavigate, onOpenService, onTestTitle }: {
             <ShieldAlert className="size-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
-            <div className={`text-2xl font-bold ${act7.blocked > 0 ? "text-destructive" : ""}`}>
-              {act7.blocked}
-            </div>
-            <p className="text-xs text-muted-foreground">
-              {act7.blocked > 0 ? "Policy blocks & auth failures" : "None in the last 7 days"}
-            </p>
+            {statusReady ? (
+              <>
+                <div className={`text-2xl font-bold ${act7.blocked > 0 ? "text-destructive" : ""}`}>
+                  {act7.blocked}
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  {act7.blocked > 0 ? "Policy blocks & auth failures" : "None in the last 7 days"}
+                </p>
+              </>
+            ) : (
+              <div className="flex flex-col gap-1.5" aria-busy="true"><Skeleton className="h-7 w-16 rounded-md" /><Skeleton className="h-3.5 w-28 rounded-md" /></div>
+            )}
           </CardContent>
         </Card>
       </div>

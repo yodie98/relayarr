@@ -57,14 +57,15 @@ export function AuditTable({ presetKind, kindOptions, showCallerFilter = true, p
   onTestTitle?: (service: "radarr" | "sonarr", id: number) => void;
   onOpenService?: (service: string) => void;
 }) {
-  const [counts, setCounts] = useState<Record<string, number>>({});
-  const [events, setEvents] = useState<any[]>([]);
-  const [total, setTotal] = useState(0);
-  const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<number>(readSavedPageSize);
+  const initialCache = api.peek.audit(presetKind || undefined, pageSize, { caller: presetCaller });
+  const [counts, setCounts] = useState<Record<string, number>>(() => initialCache?.counts || {});
+  const [events, setEvents] = useState<any[]>(() => initialCache?.events || []);
+  const [total, setTotal] = useState<number>(() => (typeof initialCache?.total === "number" ? initialCache.total : (initialCache?.events?.length || 0)));
+  const [page, setPage] = useState(1);
   const [selectedEvent, setSelectedEvent] = useState<any | null>(null);
   const [loadingPage, setLoadingPage] = useState(false);
-  const [initialLoading, setInitialLoading] = useState(true);
+  const [initialLoading, setInitialLoading] = useState(() => !initialCache);
   const [kind, setKind] = useState(presetKind);
   const [outcome, setOutcome] = useState("all");
   const [method, setMethod] = useState("all");

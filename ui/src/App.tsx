@@ -31,10 +31,22 @@ import { resolveProvider } from "@/oidcProviders";
 import { Login } from "@/pages/Login";
 import { StatusPage } from "@/pages/Dashboard";
 
-const RulesPage = lazy(() => import("@/pages/Rules").then((m) => ({ default: m.RulesPage })));
-const ActivityPage = lazy(() => import("@/pages/Activity").then((m) => ({ default: m.ActivityPage })));
-const SettingsPage = lazy(() => import("@/pages/Settings").then((m) => ({ default: m.SettingsPage })));
-const CommandPalette = lazy(() => import("@/components/CommandPalette").then((m) => ({ default: m.CommandPalette })));
+const loadRulesPage = () => import("@/pages/Rules");
+const loadActivityPage = () => import("@/pages/Activity");
+const loadSettingsPage = () => import("@/pages/Settings");
+const loadCommandPalette = () => import("@/components/CommandPalette");
+
+const RulesPage = lazy(() => loadRulesPage().then((m) => ({ default: m.RulesPage })));
+const ActivityPage = lazy(() => loadActivityPage().then((m) => ({ default: m.ActivityPage })));
+const SettingsPage = lazy(() => loadSettingsPage().then((m) => ({ default: m.SettingsPage })));
+const CommandPalette = lazy(() => loadCommandPalette().then((m) => ({ default: m.CommandPalette })));
+
+function prefetchTab(tabId?: string) {
+  if (!tabId || tabId === "activity") void loadActivityPage();
+  if (!tabId || tabId === "rules") void loadRulesPage();
+  if (!tabId || tabId === "settings") void loadSettingsPage();
+  if (!tabId) void loadCommandPalette();
+}
 
 const ICON = "/admin/ui/relayarr-icon.png";
 
@@ -244,18 +256,34 @@ export default function App() {
       try {
         const initial = await api.session();
         if (!initial.authenticated && initial.methods.oidc) {
+          let exchanged = false;
           try {
-            await handleOidcCallback(initial.methods.oidc);
+            exchanged = await handleOidcCallback(initial.methods.oidc);
           } catch (err) {
             setBootError(String(err));
           }
+          if (exchanged) {
+            await refresh();
+            return;
+          }
         }
-        await refresh();
+        setSession(initial);
       } catch (err) {
         setBootError(String(err));
       }
     })();
   }, []);
+
+  useEffect(() => {
+    if (!session?.authenticated) return;
+    const win = window as Window & { requestIdleCallback?: (cb: () => void) => number; cancelIdleCallback?: (id: number) => void };
+    if (win.requestIdleCallback) {
+      const id = win.requestIdleCallback(() => prefetchTab());
+      return () => win.cancelIdleCallback?.(id);
+    }
+    const id = setTimeout(() => prefetchTab(), 150);
+    return () => clearTimeout(id);
+  }, [session?.authenticated]);
 
   if (bootError) {
     return (
@@ -308,7 +336,13 @@ export default function App() {
               <SidebarMenu className="gap-1">
                 {NAV_ITEMS.map((item) => (
                   <SidebarMenuItem key={item.id}>
-                    <SidebarMenuButton isActive={tab === item.id} tooltip={item.label} onClick={() => navigate({ tab: item.id as TabId })}>
+                    <SidebarMenuButton
+                      isActive={tab === item.id}
+                      tooltip={item.label}
+                      onMouseEnter={() => prefetchTab(item.id)}
+                      onFocus={() => prefetchTab(item.id)}
+                      onClick={() => navigate({ tab: item.id as TabId })}
+                    >
                       <item.icon />
                       <span>{item.label}</span>
                     </SidebarMenuButton>
