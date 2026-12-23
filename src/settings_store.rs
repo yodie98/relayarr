@@ -338,6 +338,11 @@ pub fn validate_patch(patch: &Value) -> Result<(), String> {
                             );
                         }
                     }
+                    "password_disabled" | "oidc_auto_redirect" => {
+                        if !value.is_boolean() {
+                            return Err(format!("admin.{field} must be boolean"));
+                        }
+                    }
                     "session_epoch" => {
                         let e = as_strict_i64(Some(value)).ok_or_else(|| {
                             "admin.session_epoch must be a non-negative integer".to_string()
@@ -634,17 +639,19 @@ fn merge_loaded(raw: &Map<String, Value>) -> Value {
                         clean.insert(k.clone(), Value::Number(e.into()));
                     }
                 }
-            } else if matches!(
-                k.as_str(),
-                "password_hash"
-                    | "admin_key"
-                    | "oidc_issuer"
-                    | "oidc_audience"
-                    | "oidc_client_id"
-                    | "oidc_provider"
-                    | "oidc_allowed_users"
-                    | "oidc_allowed_groups"
-            ) && v.is_string()
+            } else if (matches!(k.as_str(), "password_disabled" | "oidc_auto_redirect")
+                && v.is_boolean())
+                || (matches!(
+                    k.as_str(),
+                    "password_hash"
+                        | "admin_key"
+                        | "oidc_issuer"
+                        | "oidc_audience"
+                        | "oidc_client_id"
+                        | "oidc_provider"
+                        | "oidc_allowed_users"
+                        | "oidc_allowed_groups"
+                ) && v.is_string())
             {
                 clean.insert(k.clone(), v.clone());
             }

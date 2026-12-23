@@ -579,4 +579,160 @@ mod seerr_enrollment_tests {
                 .is_limited(Some(peer), &HeaderMap::new())
         );
     }
+
+    #[tokio::test]
+    async fn password_disable_lockout_guards_oidc_auto_redirect_and_recovery_override() {
+        use axum::body::{Body, to_bytes};
+        use axum::http::Request;
+        use tempfile::TempDir;
+        use tower::ServiceExt;
+
+        let dir = TempDir::new().unwrap();
+        let mut rng = rand::rng();
+        let key_bytes: [u8; 24] = rand::RngExt::random(&mut rng);
+        let admin_key = hex::encode(key_bytes);
+        let pw_bytes: [u8; 12] = rand::RngExt::random(&mut rng);
+        let sample_pw = hex::encode(pw_bytes);
+
+        let mut env = HashMap::new();
+        env.insert(
+            "RELAYARR_STATE_DIR".into(),
+            dir.path().to_string_lossy().to_string(),
+        );
+        env.insert("RELAYARR_ADMIN_KEY".into(), admin_key.clone());
+        env.insert("RELAYARR_ADMIN_PASSWORD".into(), sample_pw.clone());
+
+        let state = Arc::new(GatewayState::new(env.clone()).expect("gateway init"));
+
+        // 1. Disabling password login without OIDC or forward-auth must be rejected.
+        let bad_disable = build_admin_router(Arc::clone(&state))
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/admin/api/settings")
+                    .header("X-Relayarr-Admin-Key", &admin_key)
+                    .header(http::header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({ "admin": { "password_disabled": true } }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_disable.status(), StatusCode::BAD_REQUEST);
+
+        // 2. Enable OIDC + auto-redirect + disable password login together.
+        let ok_enable = build_admin_router(Arc::clone(&state))
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/admin/api/settings")
+                    .header("X-Relayarr-Admin-Key", &admin_key)
+                    .header(http::header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({
+                            "admin": {
+                                "oidc_issuer": "https://auth.example.com",
+                                "oidc_client_id": "relayarr",
+                                "oidc_audience": "relayarr",
+                                "oidc_auto_redirect": true,
+                                "password_disabled": true
+                            }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_enable.status(), StatusCode::OK);
+
+        // Session advertises password: false and oidc.auto_redirect: true.
+        let sess_resp = build_admin_router(Arc::clone(&state))
+            .oneshot(
+                Request::builder()
+                    .uri("/admin/api/auth/session")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let sess: Value =
+            serde_json::from_slice(&to_bytes(sess_resp.into_body(), 65536).await.unwrap()).unwrap();
+        assert_eq!(sess["methods"]["password"], false);
+        assert_eq!(sess["methods"]["password_disabled"], true);
+        assert_eq!(sess["methods"]["oidc"]["auto_redirect"], true);
+
+        // Password login endpoint rejects requests with 403.
+        let login_resp = build_admin_router(Arc::clone(&state))
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/admin/api/auth/login")
+                    .header(http::header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(json!({ "password": sample_pw }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(login_resp.status(), StatusCode::FORBIDDEN);
+
+        // Disabling OIDC while password_disabled is true must be rejected.
+        let bad_oidc_off = build_admin_router(Arc::clone(&state))
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/admin/api/settings")
+                    .header("X-Relayarr-Admin-Key", &admin_key)
+                    .header(http::header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({
+                            "admin": {
+                                "oidc_issuer": null,
+                                "oidc_client_id": null,
+                                "oidc_audience": null
+                            }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_oidc_off.status(), StatusCode::BAD_REQUEST);
+
+        // 3. Recovery override RELAYARR_ADMIN_PASSWORD_AUTH=true re-enables password login
+        //    and suppresses OIDC auto-redirect so an admin can recover from a broken IdP.
+        let mut recovery_env = env.clone();
+        recovery_env.insert("RELAYARR_ADMIN_PASSWORD_AUTH".into(), "true".into());
+        let state_rec = Arc::new(GatewayState::new(recovery_env).expect("recovery gateway init"));
+        let sess_rec_resp = build_admin_router(Arc::clone(&state_rec))
+            .oneshot(
+                Request::builder()
+                    .uri("/admin/api/auth/session")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let sess_rec: Value =
+            serde_json::from_slice(&to_bytes(sess_rec_resp.into_body(), 65536).await.unwrap())
+                .unwrap();
+        assert_eq!(sess_rec["methods"]["password"], true);
+        assert_eq!(sess_rec["methods"]["password_recovery_override"], true);
+        assert_eq!(sess_rec["methods"]["oidc"]["auto_redirect"], false);
+
+        let login_rec_resp = build_admin_router(Arc::clone(&state_rec))
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/admin/api/auth/login")
+                    .header(http::header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(json!({ "password": sample_pw }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(login_rec_resp.status(), StatusCode::OK);
+    }
 }
