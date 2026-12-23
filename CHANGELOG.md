@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.2.19
+
+- **Disable local password login with recovery override (#156).** Added an **Allow password sign-in** toggle in **Settings → Admin → Auth** (`admin.password_disabled` in `settings.json`) that keeps the stored password hash intact while rejecting `POST /admin/api/auth/login` with `403`. Disabling password sign-in is blocked unless OIDC or forward-auth is active (and disabling OIDC is blocked while password sign-in is off without forward-auth). Added `RELAYARR_ADMIN_PASSWORD_AUTH=true|false` as a high-precedence environment override so locked-out admins can immediately re-enable local password login (and suppress OIDC auto-redirect) via Compose/env without wiping state.
+- **OIDC auto-redirect on sign-in (#157).** Added an **Auto-redirect to provider** toggle (`admin.oidc_auto_redirect` / `RELAYARR_OIDC_AUTO_REDIRECT=true|false`) that automatically sends unauthenticated visitors straight to `/admin/auth/oidc/login`. Includes redirect-loop safeguards for explicit sign-outs, OIDC callback errors (`?error=`), `?local=1` local-login bypass, a one-shot `sessionStorage` guard, and automatic suppression when `RELAYARR_ADMIN_PASSWORD_AUTH=true` is active.
+
 ## v0.2.18
 
 - **Eager UI bundling & background post-login preloading (#153).** Eagerly bundled `Activity`, `Rules`, `Settings`, and `CommandPalette` into the single immutable JS bundle (~215 kB gzipped) to eliminate first-visit `Suspense` chunk loads; derived per-service `api.peek.rules(service)` from Dashboard's unfiltered `/admin/api/rules` cache; added background post-login warming for `settings`, `rules`, Activity page 1 (matching saved `Show #`), `api-keys`, `actions`, and `profiles`; and wired SWR cache peeks into `ApiSettings` and `ApiActionsCard`.
