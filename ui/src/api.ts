@@ -17,6 +17,19 @@ export interface SearchHit {
   detail: string;
 }
 
+export const ACTIVITY_PAGE_SIZE_KEY = "relayarr_activity_page_size";
+export const ACTIVITY_PAGE_SIZE_OPTIONS = [25, 50, 100, 250] as const;
+
+export function readSavedActivityPageSize(): number {
+  try {
+    const raw = Number(localStorage.getItem(ACTIVITY_PAGE_SIZE_KEY));
+    if ((ACTIVITY_PAGE_SIZE_OPTIONS as readonly number[]).includes(raw)) return raw;
+  } catch {
+    /* ignore */
+  }
+  return 50;
+}
+
 const TOKEN_KEY = "relayarr_oidc_access_token";
 const READ_CACHE = new Map<string, { at: number; data: unknown }>();
 const READ_CACHE_MAX = 64;
@@ -122,7 +135,16 @@ export const api = {
     status: () => cacheGet<any>("/admin/api/status"),
     setupCheck: () => cacheGet<any>("/admin/api/setup-check"),
     settings: () => cacheGet<any>("/admin/api/settings"),
-    rules: (service?: string) => cacheGet<any>(service ? `/admin/api/rules?service=${service}` : "/admin/api/rules"),
+    apiKeys: () => cacheGet<any>("/admin/api/api-keys"),
+    actions: (service: string) => cacheGet<any>(`/admin/api/actions?service=${encodeURIComponent(service)}`),
+    rules: (service?: string) => {
+      if (!service) return cacheGet<any>("/admin/api/rules");
+      const exact = cacheGet<any>(`/admin/api/rules?service=${service}`);
+      if (exact) return exact;
+      const all = cacheGet<any>("/admin/api/rules");
+      if (!all || !Array.isArray(all.rules)) return null;
+      return { ...all, rules: all.rules.filter((r: any) => r?.service === service) };
+    },
     profiles: (service: string) => cacheGet<any>(`/admin/api/profiles?service=${service}`),
     audit: (
       kind?: string,

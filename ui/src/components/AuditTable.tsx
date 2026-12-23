@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { api, fmtRelativeTs, fmtTs } from "@/api";
+import { ACTIVITY_PAGE_SIZE_KEY, ACTIVITY_PAGE_SIZE_OPTIONS, api, fmtRelativeTs, fmtTs, readSavedActivityPageSize } from "@/api";
 import { AuditEventDialog, actionLabel, eventIds, formatSeasons } from "@/components/AuditEventDialog";
 
 const METHODS = ["", "GET", "POST", "PUT", "DELETE"];
@@ -15,24 +15,14 @@ const CALLERS = ["", "radarr", "sonarr", "tautulli", "admin", "unknown"];
 
 export interface KindOption { value: string; label: string }
 
-const PAGE_SIZE_KEY = "relayarr_activity_page_size";
-const PAGE_SIZE_OPTIONS = [25, 50, 100, 250] as const;
+const PAGE_SIZE_KEY = ACTIVITY_PAGE_SIZE_KEY;
+const PAGE_SIZE_OPTIONS = ACTIVITY_PAGE_SIZE_OPTIONS;
 const TIME_RANGES = [
   { value: "all", label: "All time", secs: 0 },
   { value: "24h", label: "Last 24h", secs: 86400 },
   { value: "7d", label: "Last 7 days", secs: 7 * 86400 },
   { value: "30d", label: "Last 30 days", secs: 30 * 86400 },
 ] as const;
-
-function readSavedPageSize(): number {
-  try {
-    const raw = Number(localStorage.getItem(PAGE_SIZE_KEY));
-    if ((PAGE_SIZE_OPTIONS as readonly number[]).includes(raw)) return raw;
-  } catch {
-    /* ignore */
-  }
-  return 50;
-}
 
 function buildPageNumbers(current: number, totalPages: number): (number | "ellipsis")[] {
   if (totalPages <= 7) return Array.from({ length: totalPages }, (_, i) => i + 1);
@@ -57,7 +47,7 @@ export function AuditTable({ presetKind, kindOptions, showCallerFilter = true, p
   onTestTitle?: (service: "radarr" | "sonarr", id: number) => void;
   onOpenService?: (service: string) => void;
 }) {
-  const [pageSize, setPageSize] = useState<number>(readSavedPageSize);
+  const [pageSize, setPageSize] = useState<number>(readSavedActivityPageSize);
   const initialCache = api.peek.audit(presetKind || undefined, pageSize, { caller: presetCaller });
   const [counts, setCounts] = useState<Record<string, number>>(() => initialCache?.counts || {});
   const [events, setEvents] = useState<any[]>(() => initialCache?.events || []);

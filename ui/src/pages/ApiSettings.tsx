@@ -32,7 +32,7 @@ import { cn } from "@/lib/utils";
 import { api, fmtRelativeTs, fmtTs } from "@/api";
 
 export function ApiSettingsSection({ view }: { view: any }) {
-  const [keys, setKeys] = useState<any[] | null>(null);
+  const [keys, setKeys] = useState<any[] | null>(() => api.peek.apiKeys()?.keys ?? null);
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState("");
   const [access, setAccess] = useState<"full" | "read">("full");
