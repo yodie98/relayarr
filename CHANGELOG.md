@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.2.17
+
+- **Backend performance & persisted audit enrichment (#148).** Persisted enriched metadata (`poster_url`, `year`, `requested_by`, `seerr_request_id`, `seerr_user_url`, `arr_id`) into `audit.db` asynchronously via the background writer thread so historical Activity pages skip upstream lookups entirely; parallelized cold enrichment lookups (`JoinSet` with 8-way concurrency and shared per-service HTTP clients); preserved `AdminCaches` across `hot_reload()`; added stale-while-revalidate background refresh for Seerr's 60s request cache; parallelized `/admin/api/setup-check` (all service probes + Seerr enrollment checks) and `/admin/api/seerr/servers` with `tokio::join!`; and cached `/admin/api/profiles` via `AdminCaches::profile_names`.
+- **Instant UI shells & client SWR cache (#149).** Eliminated the redundant second `/admin/api/auth/session` call on boot; added idle and hover/focus prefetching for lazy route chunks; rendered Dashboard, Settings, and Rules shells immediately (decoupling local `rules.json` from upstream `/qualityProfile` fetches and combining Dashboard's two rules fetches into one); and added a lightweight in-memory stale-while-revalidate GET cache in `api.ts` (invalidated on mutations/logout) for 0 ms tab revisits.
+
 ## v0.2.16
 
 - **Security hardening (#134–#138).** Blocked API key callers (`apikey:*`) from modifying any field under `admin` (including flat `oidc_*` keys) or clearing `gateway` via `PUT /admin/api/settings`; required API key callers to supply a new `api_key` / `backend_key` when changing `seerr.url` or `services.<svc>.url` so stored upstream credentials cannot be redirected; switched the Seerr probe in `/admin/api/setup-check` to `build_outbound_http_client()` (DNS pinning + link-local/unspecified IP blocking); reset `login_limiter` on successful password login; bounded scrypt `r` (`1..=32`) and `p` (`1..=16`) parameters in `verify_password`; and removed unreachable branches in `ep_api_key_rotate_current`.
