@@ -1,6 +1,6 @@
 import { Component, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ThemeProvider } from "next-themes";
-import { Activity, CircleFadingArrowUp, LayoutDashboard, Search, Settings2 } from "lucide-react";
+import { Activity, CircleFadingArrowUp, Layers, LayoutDashboard, Search, Settings2 } from "lucide-react";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
@@ -31,6 +31,7 @@ import { resolveProvider } from "@/oidcProviders";
 import { Login } from "@/pages/Login";
 import { StatusPage } from "@/pages/Dashboard";
 import { RulesPage } from "@/pages/Rules";
+import { LibraryPage } from "@/pages/Library";
 import { ActivityPage } from "@/pages/Activity";
 import { SettingsPage } from "@/pages/Settings";
 import { CommandPalette } from "@/components/CommandPalette";
@@ -60,10 +61,11 @@ const NAV_ITEMS = [
   { id: "status", label: "Dashboard", icon: LayoutDashboard },
   { id: "activity", label: "Activity", icon: Activity },
   { id: "rules", label: "Upgrade rules", icon: CircleFadingArrowUp },
+  { id: "library", label: "Library", icon: Layers },
   { id: "settings", label: "Settings", icon: Settings2 },
 ];
 
-type TabId = "status" | "activity" | "rules" | "settings";
+type TabId = "status" | "activity" | "rules" | "library" | "settings";
 
 interface RouteState {
   tab: TabId;
@@ -71,6 +73,7 @@ interface RouteState {
   service?: string;
   adminTab?: string;
   rulesService?: "radarr" | "sonarr";
+  libraryService?: "radarr" | "sonarr";
   previewId?: number;
 }
 const SERVICE_IDS = ["radarr", "sonarr", "tautulli", "seerr"];
@@ -84,6 +87,9 @@ function parseRoute(pathname: string, search = ""): RouteState {
   const p = pathname.startsWith(base) ? pathname.slice(base.length) : pathname;
   const seg = p.split("/").filter(Boolean);
   if (seg[0] === "activity") return { tab: "activity" };
+  if (seg[0] === "library") {
+    return { tab: "library", libraryService: seg[1] === "sonarr" ? "sonarr" : "radarr" };
+  }
   if (seg[0] === "rules") {
     const rs = seg[1] === "sonarr" ? "sonarr" : "radarr";
     const sp = new URLSearchParams(search);
@@ -113,6 +119,9 @@ function pathFor(route: RouteState): string {
   if (route.tab === "rules") {
     const base = `/admin/ui/rules/${route.rulesService || "radarr"}`;
     return route.previewId ? `${base}?preview=${route.previewId}` : base;
+  }
+  if (route.tab === "library") {
+    return `/admin/ui/library/${route.libraryService || "radarr"}`;
   }
   return route.tab === "status" ? "/admin/ui/" : `/admin/ui/${route.tab}`;
 }
@@ -470,6 +479,16 @@ export default function App() {
                   const path = pathFor({ tab: "rules", rulesService: svc });
                   if (window.location.pathname + window.location.search !== path) window.history.pushState({}, "", path);
                   setRoute({ tab: "rules", rulesService: svc });
+                }}
+              />
+            )}
+            {tab === "library" && (
+              <LibraryPage
+                initialService={route.libraryService || "radarr"}
+                onServiceChange={(svc) => {
+                  const path = pathFor({ tab: "library", libraryService: svc });
+                  if (window.location.pathname + window.location.search !== path) window.history.pushState({}, "", path);
+                  setRoute({ tab: "library", libraryService: svc });
                 }}
               />
             )}

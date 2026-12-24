@@ -5,6 +5,7 @@ import {
   Bell,
   CircleFadingArrowUp,
   Film,
+  Layers,
   LayoutDashboard,
   ListChecks,
   Monitor,
@@ -28,7 +29,7 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { api, type SearchHit } from "@/api";
 
 export interface PaletteNav {
-  onTab: (tab: "status" | "activity" | "rules" | "settings", extra?: any) => void;
+  onTab: (tab: "status" | "activity" | "rules" | "library" | "settings", extra?: any) => void;
   onPreviewTitle: (service: "radarr" | "sonarr", id: number) => void;
 }
 
@@ -138,6 +139,12 @@ export function CommandPalette({ open, onOpenChange, nav }: {
               </CommandItem>
               <CommandItem onSelect={() => run(() => nav.onTab("rules", { rulesService: "sonarr" }))}>
                 <CircleFadingArrowUp className="size-4" /> Upgrade rules · Sonarr series
+              </CommandItem>
+              <CommandItem onSelect={() => run(() => nav.onTab("library", { libraryService: "radarr" }))}>
+                <Layers className="size-4" /> Library · Radarr profile adjuster
+              </CommandItem>
+              <CommandItem onSelect={() => run(() => nav.onTab("library", { libraryService: "sonarr" }))}>
+                <Layers className="size-4" /> Library · Sonarr profile adjuster
               </CommandItem>
             </CommandGroup>
 
