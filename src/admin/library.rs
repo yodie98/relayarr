@@ -199,7 +199,10 @@ pub(super) async fn ep_library_preview(
     if let Err(r) = require_auth_allow_read_post(rt, &headers).await {
         return r;
     }
-    let Ok(val) = serde_json::from_slice::<Value>(&body) else {
+    if body.len() > 1_048_576 {
+        return json_err(StatusCode::PAYLOAD_TOO_LARGE, "request body too large");
+    }
+    let Ok(val) = parse_json_strict(&body) else {
         return json_err(StatusCode::BAD_REQUEST, "invalid json");
     };
     let service = val
@@ -587,7 +590,10 @@ pub(super) async fn ep_library_apply(
         Ok(x) => x,
         Err(r) => return r,
     };
-    let Ok(val) = serde_json::from_slice::<Value>(&body) else {
+    if body.len() > 1_048_576 {
+        return json_err(StatusCode::PAYLOAD_TOO_LARGE, "request body too large");
+    }
+    let Ok(val) = parse_json_strict(&body) else {
         return json_err(StatusCode::BAD_REQUEST, "invalid json");
     };
     let service = val
