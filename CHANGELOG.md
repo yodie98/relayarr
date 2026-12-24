@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.2.20
+
+- **Library profile adjuster (#161).** Added a new top-level **Library** page (`/admin/ui/library`) and admin endpoints (`GET /admin/api/library/tags`, `POST /admin/api/library/preview`, `POST /admin/api/library/apply`) for one-time dry-run quality profile sweeps across Radarr movies and Sonarr series. Features separate one-off exception rules (without modifying saved Upgrade rules), three adjustment modes (`reset_all` default, `only_from_baseline`, `only_to_baseline`), exclusions (unmonitored items, profiles, tags), per-item checkboxes, concurrent-change checks (`expected_profile_id`), optional `MoviesSearch` / `SeriesSearch` triggering, strict JSON parsing (`parse_json_strict` with a 1 MiB body limit), and audit logging (`admin-library`). Root folders are never modified.
+
 ## v0.2.19
 
 - **Disable local password login with recovery override (#156).** Added an **Allow password sign-in** toggle in **Settings → Admin → Auth** (`admin.password_disabled` in `settings.json`) that keeps the stored password hash intact while rejecting `POST /admin/api/auth/login` with `403`. Disabling password sign-in is blocked unless OIDC or forward-auth is active (and disabling OIDC is blocked while password sign-in is off without forward-auth). Added `RELAYARR_ADMIN_PASSWORD_AUTH=true|false` as a high-precedence environment override so locked-out admins can immediately re-enable local password login (and suppress OIDC auto-redirect) via Compose/env without wiping state.
