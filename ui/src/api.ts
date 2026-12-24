@@ -148,6 +148,7 @@ export const api = {
       return { ...all, rules: all.rules.filter((r: any) => r?.service === service) };
     },
     profiles: (service: string) => cacheGet<any>(`/admin/api/profiles?service=${service}`),
+    libraryTags: (service: string) => cacheGet<any>(`/admin/api/library/tags?service=${service}`),
     audit: (
       kind?: string,
       limit = 100,
@@ -190,6 +191,11 @@ export const api = {
     request<any>(`/admin/api/rules?service=${service}`, { method: "PUT", body: JSON.stringify({ rules }) }),
   preview: (body: unknown) =>
     request<any>("/admin/api/rules/preview", { method: "POST", body: JSON.stringify(body) }),
+  libraryTags: (service: string) => request<any>(`/admin/api/library/tags?service=${encodeURIComponent(service)}`),
+  libraryPreview: (body: unknown) =>
+    request<any>("/admin/api/library/preview", { method: "POST", body: JSON.stringify(body) }),
+  libraryApply: (body: unknown) =>
+    request<any>("/admin/api/library/apply", { method: "POST", body: JSON.stringify(body) }),
   settings: () => request<any>("/admin/api/settings"),
   saveSettings: (patch: unknown) =>
     request<any>("/admin/api/settings", { method: "PUT", body: JSON.stringify(patch) }),

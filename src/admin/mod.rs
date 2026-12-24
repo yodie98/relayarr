@@ -47,6 +47,7 @@ mod api_keys;
 mod audit_enrich;
 mod audit_middleware;
 mod auth;
+mod library;
 mod notifications;
 mod rules;
 mod seerr;
@@ -60,6 +61,7 @@ mod tests;
 use api_keys::*;
 use audit_enrich::*;
 use auth::*;
+use library::*;
 use notifications::*;
 use rules::*;
 use seerr::*;
@@ -1052,6 +1054,10 @@ fn admin_routes(router: Router<Arc<GatewayState>>) -> Router<Arc<GatewayState>> 
             "/admin/api/rules/{rule_id}",
             put(ep_rules_update).delete(ep_rules_delete),
         )
+        // Library profile adjuster
+        .route("/admin/api/library/tags", get(ep_library_tags))
+        .route("/admin/api/library/preview", post(ep_library_preview))
+        .route("/admin/api/library/apply", post(ep_library_apply))
         // Settings, Actions, Seerr, Search, Restart
         .route(
             "/admin/api/settings",
