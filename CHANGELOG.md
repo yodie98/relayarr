@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.2.21
+
+- **UI visual polish (#163).** Refined tonal canvas/card layering in light and dark modes with font smoothing and softer borders, upgraded cards to `rounded-2xl` with whisper-thin rings and subtle diffused shadows, gave `Tabs` a segmented-control pill style, softened `outline` badges, made the top header sticky with a translucent `backdrop-blur-md` surface, and added a floating translucent bottom action bar on the Library adjuster when preview changes are selected.
+
 ## v0.2.20
 
 - **Library profile adjuster (#161).** Added a new top-level **Library** page (`/admin/ui/library`) and admin endpoints (`GET /admin/api/library/tags`, `POST /admin/api/library/preview`, `POST /admin/api/library/apply`) for one-time dry-run quality profile sweeps across Radarr movies and Sonarr series. Features separate one-off exception rules (without modifying saved Upgrade rules), three adjustment modes (`reset_all` default, `only_from_baseline`, `only_to_baseline`), exclusions (unmonitored items, profiles, tags), per-item checkboxes, concurrent-change checks (`expected_profile_id`), optional `MoviesSearch` / `SeriesSearch` triggering, strict JSON parsing (`parse_json_strict` with a 1 MiB body limit), and audit logging (`admin-library`). Root folders are never modified.
