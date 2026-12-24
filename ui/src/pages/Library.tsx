@@ -504,7 +504,7 @@ export function LibraryPage({
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Library profile adjuster</h1>
+          <h1 className="text-2xl font-semibold tracking-[-0.025em]">Library profile adjuster</h1>
           <p className="mt-1 text-sm text-muted-foreground">
             Run a one-time dry-run sweep across {service === "sonarr" ? "Sonarr" : "Radarr"} to reset quality profiles
             to a baseline unless an item matches your exception criteria. Root folders are never modified.
@@ -892,9 +892,9 @@ export function LibraryPage({
                     { label: "Unchanged", val: preview.summary.unchanged, cls: "text-muted-foreground" },
                     { label: "Excluded", val: preview.summary.excluded, cls: "text-muted-foreground" },
                   ].map((s) => (
-                    <div key={s.label} className="rounded-lg border px-3 py-2">
-                      <div className="text-[11px] text-muted-foreground">{s.label}</div>
-                      <div className={`text-lg font-semibold tabular-nums ${s.cls}`}>{s.val}</div>
+                    <div key={s.label} className="rounded-xl bg-muted/45 px-3 py-2.5 ring-1 ring-foreground/[0.04] dark:ring-white/[0.05]">
+                      <div className="text-xs text-muted-foreground">{s.label}</div>
+                      <div className={`text-xl font-semibold tracking-[-0.02em] tabular-nums ${s.cls}`}>{s.val}</div>
                     </div>
                   ))}
                 </div>
@@ -1025,6 +1025,30 @@ export function LibraryPage({
                 )}
               </CardContent>
             </Card>
+          )}
+
+          {preview && selectedChanges.length > 0 && (
+            <div className="sticky bottom-4 z-10 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-card/85 px-4 py-3 shadow-[0_8px_30px_-8px_rgba(0,0,0,0.18)] ring-1 ring-foreground/10 backdrop-blur-lg dark:bg-card/80 dark:ring-white/10">
+              <div className="text-sm font-medium tabular-nums">
+                {selectedChanges.length} {selectedChanges.length === 1 ? "change" : "changes"} selected
+                <span className="ml-2 text-xs font-normal text-muted-foreground">
+                  Quality profile only · root folders untouched
+                </span>
+              </div>
+              <div className="flex items-center gap-3">
+                <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+                  <Checkbox
+                    checked={triggerSearch}
+                    onCheckedChange={(v) => setTriggerSearch(v === true)}
+                  />
+                  Trigger search
+                </label>
+                <Button type="button" size="sm" onClick={() => setConfirmOpen(true)} disabled={applying}>
+                  <Play className="mr-1.5 size-3.5" />
+                  Apply {selectedChanges.length}
+                </Button>
+              </div>
+            </div>
           )}
 
           <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
