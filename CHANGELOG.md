@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.2.22
+
+- **Live rule search, metadata enrichment, and intuitive condition editors (#167).** Connected `/admin/api/search/person` and `/admin/api/search/company` to Seerr's TMDB search so typing actor, director, or studio names auto-loads live matches and supports adding multiple values in one condition; enriched Radarr movie rule evaluation and previews via Seerr `/api/v1/movie/{tmdbId}` (and Radarr `/credit?movieId=...` in Library Adjuster) so `cast`, `director`, `studio`, `studio_id`, `collection_id`, and `adult` rules match accurately; added case-insensitive string equality, ISO-639-1 ↔ full language name normalization for `original_language`, multi-network `in_list` on Sonarr `network`, direct numeric `tmdb:`/`tvdb:`/`imdb:` search lookups, expanded `cast` context to top 20 billed actors, and unified smart per-field condition editors with operator-switch value preservation across both Upgrade Rules and the Library Profile Adjuster.
+
 ## v0.2.21
 
 - **UI visual polish (#163).** Refined tonal canvas/card layering in light and dark modes with font smoothing and softer borders, upgraded cards to `rounded-2xl` with whisper-thin rings and subtle diffused shadows, gave `Tabs` a segmented-control pill style, softened `outline` badges, made the top header sticky with a translucent `backdrop-blur-md` surface, and added a floating translucent bottom action bar on the Library adjuster when preview changes are selected.
