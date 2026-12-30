@@ -852,11 +852,131 @@ async fn seerr_tautulli_post(
     seerr_resp(StatusCode::OK, st.tautulli.clone())
 }
 
+async fn seerr_search(
+    State(cfg): State<MockConfig>,
+    headers: HeaderMap,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    if !header_matches(&headers, &cfg.seerr_cred) {
+        return seerr_resp(
+            StatusCode::UNAUTHORIZED,
+            json!({ "message": "Unauthorized" }),
+        );
+    }
+    let q = params
+        .get("query")
+        .map(|s| s.trim().to_lowercase())
+        .unwrap_or_default();
+    let people = [
+        json!({ "id": 525, "name": "Christopher Nolan", "mediaType": "person", "knownFor": [{ "title": "Inception" }, { "title": "Interstellar" }] }),
+        json!({ "id": 138, "name": "Quentin Tarantino", "mediaType": "person", "knownFor": [{ "title": "Pulp Fiction" }, { "title": "Kill Bill" }] }),
+        json!({ "id": 6193, "name": "Leonardo DiCaprio", "mediaType": "person", "knownFor": [{ "title": "Inception" }, { "title": "The Revenant" }] }),
+        json!({ "id": 287, "name": "Brad Pitt", "mediaType": "person", "knownFor": [{ "title": "Fight Club" }, { "title": "Se7en" }] }),
+        json!({ "id": 31, "name": "Tom Hanks", "mediaType": "person", "knownFor": [{ "title": "Forrest Gump" }, { "title": "Toy Story" }] }),
+    ];
+    let results: Vec<Value> = people
+        .into_iter()
+        .filter(|p| {
+            q.is_empty()
+                || p.get("name")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|n| n.to_lowercase().contains(&q))
+        })
+        .collect();
+    seerr_resp(StatusCode::OK, json!({ "page": 1, "results": results }))
+}
+
+async fn seerr_search_company(
+    State(cfg): State<MockConfig>,
+    headers: HeaderMap,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    if !header_matches(&headers, &cfg.seerr_cred) {
+        return seerr_resp(
+            StatusCode::UNAUTHORIZED,
+            json!({ "message": "Unauthorized" }),
+        );
+    }
+    let q = params
+        .get("query")
+        .map(|s| s.trim().to_lowercase())
+        .unwrap_or_default();
+    let companies = [
+        json!({ "id": 41077, "name": "A24", "origin_country": "US" }),
+        json!({ "id": 174, "name": "Warner Bros. Pictures", "origin_country": "US" }),
+        json!({ "id": 9996, "name": "Syncopy", "origin_country": "GB" }),
+        json!({ "id": 3, "name": "Pixar", "origin_country": "US" }),
+    ];
+    let results: Vec<Value> = companies
+        .into_iter()
+        .filter(|c| {
+            q.is_empty()
+                || c.get("name")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|n| n.to_lowercase().contains(&q))
+        })
+        .collect();
+    seerr_resp(StatusCode::OK, json!({ "page": 1, "results": results }))
+}
+
+async fn seerr_movie(
+    State(cfg): State<MockConfig>,
+    headers: HeaderMap,
+    AxumPath(tmdb_id): AxumPath<i64>,
+) -> Response {
+    if !header_matches(&headers, &cfg.seerr_cred) {
+        return seerr_resp(
+            StatusCode::UNAUTHORIZED,
+            json!({ "message": "Unauthorized" }),
+        );
+    }
+    let detail = match tmdb_id {
+        27205 => json!({
+            "id": 27205,
+            "adult": false,
+            "productionCompanies": [
+                { "id": 174, "name": "Warner Bros. Pictures" },
+                { "id": 9996, "name": "Syncopy" }
+            ],
+            "credits": {
+                "cast": [
+                    { "id": 6193, "name": "Leonardo DiCaprio" },
+                    { "id": 24045, "name": "Joseph Gordon-Levitt" }
+                ],
+                "crew": [
+                    { "id": 525, "name": "Christopher Nolan", "job": "Director" }
+                ]
+            }
+        }),
+        550 => json!({
+            "id": 550,
+            "adult": false,
+            "productionCompanies": [{ "id": 711, "name": "Fox 2000 Pictures" }],
+            "credits": {
+                "cast": [
+                    { "id": 287, "name": "Brad Pitt" },
+                    { "id": 819, "name": "Edward Norton" }
+                ],
+                "crew": [
+                    { "id": 7467, "name": "David Fincher", "job": "Director" }
+                ]
+            }
+        }),
+        _ => {
+            json!({ "id": tmdb_id, "adult": false, "productionCompanies": [], "credits": { "cast": [], "crew": [] } })
+        }
+    };
+    seerr_resp(StatusCode::OK, detail)
+}
+
 fn seerr_router(cfg: MockConfig) -> Router {
     Router::new()
         .route("/api/v1/status", get(seerr_status))
         .route("/api/v1/settings/public", get(seerr_public))
         .route("/api/v1/request", get(seerr_requests))
+        .route("/api/v1/search", get(seerr_search))
+        .route("/api/v1/search/company", get(seerr_search_company))
+        .route("/api/v1/movie/{tmdb_id}", get(seerr_movie))
         .route("/api/v1/settings/{svc}/test", post(seerr_test))
         .route(
             "/api/v1/settings/radarr",

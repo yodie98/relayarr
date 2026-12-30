@@ -222,6 +222,43 @@ impl SeerrAdminClient {
         self.request(Method::POST, "/api/v1/settings/tautulli", Some(body))
             .await
     }
+
+    pub async fn search(&self, query: &str) -> Result<Vec<Value>, SeerrApiError> {
+        let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
+        let data = self
+            .request(
+                Method::GET,
+                &format!("/api/v1/search?query={encoded}&page=1"),
+                None,
+            )
+            .await?;
+        Ok(data
+            .get("results")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    pub async fn search_company(&self, query: &str) -> Result<Vec<Value>, SeerrApiError> {
+        let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
+        let data = self
+            .request(
+                Method::GET,
+                &format!("/api/v1/search/company?query={encoded}&page=1"),
+                None,
+            )
+            .await?;
+        Ok(data
+            .get("results")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    pub async fn get_movie(&self, tmdb_id: i64) -> Result<Value, SeerrApiError> {
+        self.request(Method::GET, &format!("/api/v1/movie/{tmdb_id}"), None)
+            .await
+    }
 }
 
 fn re_tmdb_upper() -> &'static Regex {

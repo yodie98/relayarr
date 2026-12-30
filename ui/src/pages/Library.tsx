@@ -31,62 +31,24 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  ConditionValue,
+  OP_LABELS,
+  RADARR_FIELDS,
+  SONARR_FIELDS,
+  convertConditionValue,
+  defaultOpForField,
+  defaultValueFor,
+  fieldLabel,
+  opsForField,
+  parseConditionValue,
+  type Cond,
+} from "@/components/RuleConditionValue";
 import { api } from "@/api";
 
 type Service = "radarr" | "sonarr";
 type Mode = "reset_all" | "only_from_baseline" | "only_to_baseline";
-type Kind = "int" | "float" | "str" | "bool" | "list_str" | "list_int";
 type PreviewFilter = "change" | "all" | "kept_by_rule" | "unchanged" | "excluded";
-
-const RADARR_FIELDS: Record<string, Kind> = {
-  tmdb_id: "int", imdb_id: "str", title: "str", year: "int", release_age_days: "int", is_current_year: "bool",
-  rating: "float", votes: "int", imdb_rating: "float", imdb_votes: "int",
-  trakt_rating: "float", trakt_votes: "int", metacritic: "float", rotten_tomatoes: "float",
-  runtime: "int", popularity: "float", original_language: "str",
-  genre: "list_str", studio_id: "list_int", studio: "list_str",
-  collection_id: "int", director: "list_str", cast: "list_str",
-  in_approved_snapshot: "bool", adult: "bool",
-};
-
-const SONARR_FIELDS: Record<string, Kind> = {
-  tvdb_id: "int", tvmaze_id: "int", tvrage_id: "int", imdb_id: "str", tmdb_id: "int", title: "str", year: "int",
-  rating: "float", votes: "int", imdb_rating: "float", imdb_votes: "int",
-  is_current_year: "bool", genre: "list_str", network: "str",
-  seasons_count: "int", monitored_seasons_count: "int", requested_profile_id: "int",
-};
-
-const NUM_CMP = ["eq", "ne", "gt", "gte", "lt", "lte"];
-const ID_OPS = ["eq", "ne", "in_list"];
-const LIST_OPS = ["contains", "not_contains", "contains_any", "contains_all"];
-const FIELD_OPS: Record<string, string[]> = {
-  tmdb_id: ID_OPS, tvdb_id: ID_OPS, tvmaze_id: ID_OPS, tvrage_id: ID_OPS, imdb_id: ID_OPS, collection_id: ID_OPS, requested_profile_id: ID_OPS,
-  title: ["eq", "ne", "contains"], network: ["eq", "ne", "contains"],
-  original_language: ["eq", "ne", "in_list"],
-  year: NUM_CMP, release_age_days: NUM_CMP, votes: NUM_CMP, imdb_votes: NUM_CMP, trakt_votes: NUM_CMP, runtime: NUM_CMP,
-  seasons_count: NUM_CMP, monitored_seasons_count: NUM_CMP,
-  rating: NUM_CMP, imdb_rating: NUM_CMP, trakt_rating: NUM_CMP, metacritic: NUM_CMP, rotten_tomatoes: NUM_CMP, popularity: NUM_CMP,
-  genre: LIST_OPS, studio_id: LIST_OPS, studio: LIST_OPS, director: LIST_OPS, cast: LIST_OPS,
-  in_approved_snapshot: ["is_true", "is_false"], adult: ["is_true", "is_false"], is_current_year: ["is_true", "is_false"],
-};
-
-const FIELD_LABELS: Record<string, string> = {
-  tmdb_id: "TMDB ID", tvdb_id: "TVDB ID", tvmaze_id: "TVmaze ID", tvrage_id: "TVRage ID", imdb_id: "IMDb ID", title: "Title", year: "Year",
-  release_age_days: "Release age (days)", is_current_year: "Current year or newer",
-  rating: "TMDB rating", votes: "TMDB votes", imdb_rating: "IMDb rating", imdb_votes: "IMDb votes",
-  trakt_rating: "Trakt rating", trakt_votes: "Trakt votes", metacritic: "Metacritic", rotten_tomatoes: "Rotten Tomatoes",
-  runtime: "Runtime (min)", popularity: "Popularity", original_language: "Original language",
-  genre: "Genre", studio_id: "Studio (TMDB id)", studio: "Studio", collection_id: "Collection ID",
-  director: "Director", cast: "Cast", in_approved_snapshot: "In approved snapshot", adult: "Adult",
-  network: "Network", seasons_count: "Seasons", monitored_seasons_count: "Monitored seasons",
-  requested_profile_id: "Requested profile",
-};
-
-const OP_LABELS: Record<string, string> = {
-  eq: "is", ne: "is not", gt: ">", gte: "≥", lt: "<", lte: "≤",
-  contains: "contains", not_contains: "does not contain",
-  contains_any: "contains any of", contains_all: "contains all of",
-  in_list: "is any of", is_true: "is true", is_false: "is false",
-};
 
 const MODE_OPTIONS: { id: Mode; label: string; desc: string }[] = [
   {
@@ -116,19 +78,13 @@ interface TagOpt {
   label: string;
 }
 
-interface DraftCondition {
-  field: string;
-  op: string;
-  value: string;
-}
-
 interface DraftRule {
   localId: string;
   name: string;
   enabled: boolean;
   actionType: "apply_profile" | "keep_default";
   profileId: number | null;
-  conditions: DraftCondition[];
+  conditions: Cond[];
 }
 
 interface PreviewItem {
@@ -174,44 +130,8 @@ interface ApplyResponse {
   results: { id: number; title?: string; status: string; reason?: string; error?: string }[];
 }
 
-function opsFor(field: string, kind: Kind) {
-  return FIELD_OPS[field] || (kind === "bool" ? ["is_true", "is_false"] : kind.startsWith("list_") ? LIST_OPS : NUM_CMP);
-}
-
 function makeId() {
   return Math.random().toString(36).slice(2, 10);
-}
-
-function parseConditionValue(field: string, kind: Kind, op: string, raw: string): unknown {
-  if (op === "is_true" || op === "is_false") return undefined;
-  if (op === "in_list" || op === "contains_any" || op === "contains_all") {
-    const parts = raw.split(",").map((s) => s.trim()).filter(Boolean);
-    if (kind === "int" || kind === "list_int") {
-      return parts.map((p) => {
-        const n = Number(p);
-        if (!Number.isInteger(n)) throw new Error(`${FIELD_LABELS[field] || field} requires integer values`);
-        return n;
-      });
-    }
-    return parts;
-  }
-  if (kind === "int" || kind === "list_int") {
-    const n = Number(raw.trim());
-    if (!raw.trim() || !Number.isInteger(n)) {
-      throw new Error(`${FIELD_LABELS[field] || field} requires an integer value`);
-    }
-    return n;
-  }
-  if (kind === "float") {
-    const n = Number(raw.trim());
-    if (!raw.trim() || !Number.isFinite(n)) {
-      throw new Error(`${FIELD_LABELS[field] || field} requires a numeric value`);
-    }
-    return n;
-  }
-  const s = raw.trim();
-  if (!s) throw new Error(`${FIELD_LABELS[field] || field} requires a value`);
-  return s;
 }
 
 export function LibraryPage({
@@ -327,19 +247,22 @@ export function LibraryPage({
     setRules((prev) => prev.filter((r) => r.localId !== localId));
   };
 
-  const updateCondition = (localId: string, idx: number, patch: Partial<DraftCondition>) => {
+  const updateCondition = (localId: string, idx: number, patch: Partial<Cond>) => {
     setRules((prev) =>
       prev.map((r) => {
         if (r.localId !== localId) return r;
         const conditions = r.conditions.map((c, i) => {
           if (i !== idx) return c;
-          const next = { ...c, ...patch };
-          if (patch.field) {
+          if (patch.field && patch.field !== c.field) {
             const k = fieldsMap[patch.field] || "str";
-            const allowedOps = opsFor(patch.field, k);
-            if (!allowedOps.includes(next.op)) next.op = allowedOps[0];
+            const nextOp = defaultOpForField(patch.field, k);
+            return { field: patch.field, op: nextOp, value: defaultValueFor(nextOp) };
           }
-          return next;
+          if (patch.op && patch.op !== c.op) {
+            const k = fieldsMap[c.field] || "str";
+            return { ...c, op: patch.op, value: convertConditionValue(k, c.op, patch.op, c.value) };
+          }
+          return { ...c, ...patch };
         });
         return { ...r, conditions };
       }),
@@ -376,8 +299,10 @@ export function LibraryPage({
       }
       const conditions = r.conditions.map((c) => {
         const kind = fieldsMap[c.field] || "str";
-        const val = parseConditionValue(c.field, kind, c.op, c.value);
-        return val === undefined ? { field: c.field, op: c.op } : { field: c.field, op: c.op, value: val };
+        const val = parseConditionValue(c.field, service, kind, c.op, c.value);
+        return c.op === "is_true" || c.op === "is_false"
+          ? { field: c.field, op: c.op }
+          : { field: c.field, op: c.op, value: val };
       });
       const profileName = profiles.find((p) => p.id === r.profileId)?.name;
       return {
@@ -728,64 +653,63 @@ export function LibraryPage({
                     <div className="space-y-2 pl-2">
                       {rule.conditions.map((cond, cIdx) => {
                         const kind = fieldsMap[cond.field] || "str";
-                        const allowedOps = opsFor(cond.field, kind);
-                        const needsValue = cond.op !== "is_true" && cond.op !== "is_false";
+                        const allowedOps = opsForField(cond.field, kind);
                         return (
-                          <div key={cIdx} className="flex flex-wrap items-center gap-2">
-                            <Select
-                              value={cond.field}
-                              onValueChange={(f) => updateCondition(rule.localId, cIdx, { field: f })}
-                            >
-                              <SelectTrigger className="h-8 w-48">
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                {fieldKeys.map((fk) => (
-                                  <SelectItem key={fk} value={fk}>
-                                    {FIELD_LABELS[fk] || fk}
-                                  </SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
-                            <Select
-                              value={cond.op}
-                              onValueChange={(op) => updateCondition(rule.localId, cIdx, { op })}
-                            >
-                              <SelectTrigger className="h-8 w-40">
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                {allowedOps.map((op) => (
-                                  <SelectItem key={op} value={op}>
-                                    {OP_LABELS[op] || op}
-                                  </SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
-                            {needsValue && (
-                              <Input
-                                value={cond.value}
-                                onChange={(e) => updateCondition(rule.localId, cIdx, { value: e.target.value })}
-                                placeholder={
-                                  cond.op === "in_list" || cond.op === "contains_any" || cond.op === "contains_all"
-                                    ? "comma, separated, values"
-                                    : "Value"
-                                }
-                                className="h-8 max-w-xs flex-1"
-                              />
-                            )}
-                            {rule.conditions.length > 1 && (
-                              <Button
-                                type="button"
-                                size="icon"
-                                variant="ghost"
-                                className="size-8 text-muted-foreground"
-                                onClick={() => removeCondition(rule.localId, cIdx)}
-                                aria-label="Remove condition"
+                          <div key={cIdx} className="flex flex-col gap-2 sm:flex-row sm:items-start">
+                            <div className="grid grid-cols-1 gap-2 sm:flex sm:shrink-0 sm:items-center">
+                              <Select
+                                value={cond.field}
+                                onValueChange={(f) => updateCondition(rule.localId, cIdx, { field: f })}
                               >
-                                <Trash2 className="size-3.5" />
-                              </Button>
-                            )}
+                                <SelectTrigger className="w-full sm:w-48">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  {fieldKeys
+                                    .filter((fk) => service !== "sonarr" || (fk !== "rating" && fk !== "votes") || cond.field === fk)
+                                    .map((fk) => (
+                                      <SelectItem key={fk} value={fk}>
+                                        {fieldLabel(fk, service)}
+                                      </SelectItem>
+                                    ))}
+                                </SelectContent>
+                              </Select>
+                              <Select
+                                value={cond.op}
+                                onValueChange={(op) => updateCondition(rule.localId, cIdx, { op })}
+                              >
+                                <SelectTrigger className="w-full sm:w-40">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  {allowedOps.map((op) => (
+                                    <SelectItem key={op} value={op}>
+                                      {OP_LABELS[op] || op}
+                                    </SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                            </div>
+                            <div className="flex min-w-0 flex-1 items-start gap-2">
+                              <ConditionValue
+                                service={service}
+                                cond={cond}
+                                profiles={profiles}
+                                onChange={(v) => updateCondition(rule.localId, cIdx, { value: v })}
+                              />
+                              {rule.conditions.length > 1 && (
+                                <Button
+                                  type="button"
+                                  size="icon"
+                                  variant="ghost"
+                                  className="ml-auto size-8 shrink-0 text-muted-foreground"
+                                  onClick={() => removeCondition(rule.localId, cIdx)}
+                                  aria-label="Remove condition"
+                                >
+                                  <Trash2 className="size-3.5" />
+                                </Button>
+                              )}
+                            </div>
                           </div>
                         );
                       })}

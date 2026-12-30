@@ -275,7 +275,7 @@ pub fn tools_list() -> Vec<Value> {
         ),
         tool_def(
             "relayarr_search_person",
-            "Cast and director names are typed into the rule. This search returns no results.",
+            "Search actors and directors via Seerr TMDB search (returns TMDB person ids and names).",
             json!({
                 "q": {"type": "string"}
             }),
@@ -285,7 +285,7 @@ pub fn tools_list() -> Vec<Value> {
         ),
         tool_def(
             "relayarr_search_company",
-            "Studio names are typed into the rule. This search returns no results.",
+            "Search production studios/companies via Seerr TMDB search (returns TMDB company ids and names).",
             json!({
                 "q": {"type": "string"}
             }),

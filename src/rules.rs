@@ -28,6 +28,7 @@ fn schema_field(service: &str, field: &str) -> Option<(FieldKind, &'static [&'st
     const NUM_OPS: &[&str] = &["eq", "ne", "gt", "gte", "lt", "lte"];
     const ID_OPS: &[&str] = &["eq", "ne", "in_list"];
     const STR_OPS: &[&str] = &["eq", "ne", "contains"];
+    const NETWORK_OPS: &[&str] = &["eq", "ne", "contains", "in_list"];
     const LIST_OPS: &[&str] = &["contains", "not_contains", "contains_any", "contains_all"];
     const BOOL_OPS: &[&str] = &["is_true", "is_false"];
 
@@ -54,7 +55,8 @@ fn schema_field(service: &str, field: &str) -> Option<(FieldKind, &'static [&'st
                 Some((FieldKind::Int, ID_OPS))
             }
             "imdb_id" => Some((FieldKind::Str, ID_OPS)),
-            "title" | "network" => Some((FieldKind::Str, STR_OPS)),
+            "title" => Some((FieldKind::Str, STR_OPS)),
+            "network" => Some((FieldKind::Str, NETWORK_OPS)),
             "year" | "votes" | "imdb_votes" | "seasons_count" | "monitored_seasons_count" => {
                 Some((FieldKind::Int, NUM_OPS))
             }
@@ -351,8 +353,64 @@ fn values_equal(a: &Value, b: &Value) -> bool {
                 false
             }
         }
+        (Value::String(sa), Value::String(sb)) => {
+            sa.trim().to_lowercase() == sb.trim().to_lowercase()
+        }
         _ => a == b,
     }
+}
+
+/// Normalize ISO 639-1 codes and full language names so rules like
+/// `original_language is "en"` and `original_language is "English"` both match
+/// Radarr's `originalLanguage.name` ("English") and TMDB's ISO code ("en").
+fn canonical_language(raw: &str) -> String {
+    let low = raw.trim().to_lowercase();
+    match low.as_str() {
+        "en" | "eng" | "english" => "en".to_string(),
+        "ja" | "jpn" | "japanese" => "ja".to_string(),
+        "ko" | "kor" | "korean" => "ko".to_string(),
+        "fr" | "fra" | "fre" | "french" => "fr".to_string(),
+        "es" | "spa" | "spanish" => "es".to_string(),
+        "de" | "deu" | "ger" | "german" => "de".to_string(),
+        "it" | "ita" | "italian" => "it".to_string(),
+        "zh" | "zho" | "chi" | "chinese" | "mandarin" => "zh".to_string(),
+        "cn" | "yue" | "cantonese" => "cn".to_string(),
+        "pt" | "por" | "portuguese" => "pt".to_string(),
+        "ru" | "rus" | "russian" => "ru".to_string(),
+        "hi" | "hin" | "hindi" => "hi".to_string(),
+        "sv" | "swe" | "swedish" => "sv".to_string(),
+        "da" | "dan" | "danish" => "da".to_string(),
+        "no" | "nor" | "nb" | "nn" | "norwegian" => "no".to_string(),
+        "fi" | "fin" | "finnish" => "fi".to_string(),
+        "nl" | "nld" | "dut" | "dutch" => "nl".to_string(),
+        "pl" | "pol" | "polish" => "pl".to_string(),
+        "tr" | "tur" | "turkish" => "tr".to_string(),
+        "th" | "tha" | "thai" => "th".to_string(),
+        "ar" | "ara" | "arabic" => "ar".to_string(),
+        "he" | "heb" | "hebrew" => "he".to_string(),
+        "cs" | "ces" | "cze" | "czech" => "cs".to_string(),
+        "el" | "ell" | "gre" | "greek" => "el".to_string(),
+        "hu" | "hun" | "hungarian" => "hu".to_string(),
+        "id" | "ind" | "indonesian" => "id".to_string(),
+        "ro" | "ron" | "rum" | "romanian" => "ro".to_string(),
+        "uk" | "ukr" | "ukrainian" => "uk".to_string(),
+        "vi" | "vie" | "vietnamese" => "vi".to_string(),
+        "fa" | "fas" | "per" | "persian" | "farsi" => "fa".to_string(),
+        "tl" | "tgl" | "tagalog" | "filipino" => "tl".to_string(),
+        "bn" | "ben" | "bengali" => "bn".to_string(),
+        "ta" | "tam" | "tamil" => "ta".to_string(),
+        "te" | "tel" | "telugu" => "te".to_string(),
+        _ => low,
+    }
+}
+
+fn field_values_equal(field: &str, a: &Value, b: &Value) -> bool {
+    if field == "original_language" {
+        if let (Some(sa), Some(sb)) = (a.as_str(), b.as_str()) {
+            return canonical_language(sa) == canonical_language(sb);
+        }
+    }
+    values_equal(a, b)
 }
 
 fn cmp_numbers(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
@@ -362,6 +420,7 @@ fn cmp_numbers(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
 }
 
 fn check_cond(cond: &Value, actual: Option<&Value>) -> bool {
+    let field = cond.get("field").and_then(|v| v.as_str()).unwrap_or("");
     let op = cond.get("op").and_then(|v| v.as_str()).unwrap_or("");
     let expected = cond.get("value").unwrap_or(&Value::Null);
     if op == "is_true" {
@@ -374,8 +433,8 @@ fn check_cond(cond: &Value, actual: Option<&Value>) -> bool {
         return false;
     };
     match op {
-        "eq" => values_equal(act, expected),
-        "ne" => !values_equal(act, expected),
+        "eq" => field_values_equal(field, act, expected),
+        "ne" => !field_values_equal(field, act, expected),
         "gt" => cmp_numbers(act, expected) == Some(std::cmp::Ordering::Greater),
         "gte" => matches!(
             cmp_numbers(act, expected),
@@ -396,7 +455,7 @@ fn check_cond(cond: &Value, actual: Option<&Value>) -> bool {
             .is_some_and(|arr| arr.iter().all(|e| contains_one(act, e))),
         "in_list" => expected
             .as_array()
-            .is_some_and(|arr| arr.iter().any(|e| values_equal(act, e))),
+            .is_some_and(|arr| arr.iter().any(|e| field_values_equal(field, act, e))),
         _ => false,
     }
 }
@@ -537,7 +596,7 @@ pub fn radarr_context(metadata: &Value, policy: &PolicySnapshot) -> Value {
         .collect();
     let cast_names: Vec<String> = cast
         .iter()
-        .take(10)
+        .take(20)
         .filter_map(|c| c.get("name").and_then(|v| v.as_str()).map(str::to_string))
         .collect();
     let tmdb_id = as_strict_i64(metadata.get("id"));

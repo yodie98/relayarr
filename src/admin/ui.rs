@@ -2,23 +2,151 @@ use super::*;
 
 // ---------------- Search & System Restart ----------------
 
+fn lookup_term(q: &str, numeric_prefix: &str) -> String {
+    let trimmed = q.trim();
+    if !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return format!("{numeric_prefix}:{trimmed}");
+    }
+    if trimmed.len() >= 3
+        && trimmed[..2].eq_ignore_ascii_case("tt")
+        && trimmed[2..].bytes().all(|b| b.is_ascii_digit())
+    {
+        return format!("imdb:{}", trimmed.to_ascii_lowercase());
+    }
+    trimmed.to_string()
+}
+
+fn person_detail(row: &Value) -> String {
+    if let Some(dept) = row
+        .get("knownForDepartment")
+        .or_else(|| row.get("known_for_department"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return dept.to_string();
+    }
+    let Some(known_for) = row
+        .get("knownFor")
+        .or_else(|| row.get("known_for"))
+        .and_then(|v| v.as_array())
+    else {
+        return String::new();
+    };
+    let titles: Vec<&str> = known_for
+        .iter()
+        .filter_map(|item| {
+            item.get("title")
+                .or_else(|| item.get("name"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .take(2)
+        .collect();
+    titles.join(", ")
+}
+
 pub(super) async fn do_search(
     rt: &GatewayRuntime,
     kind: &str,
     q: &str,
 ) -> Result<Vec<Value>, String> {
     match kind {
-        "person" | "company" => Ok(vec![]),
+        "person" => {
+            let (s_url, s_key, s_conf) = seerr_cfg(rt);
+            if !s_conf {
+                return Ok(vec![]);
+            }
+            let client = SeerrAdminClient::new(&s_url, &s_key, 8.0);
+            let rows = client
+                .search(q)
+                .await
+                .map_err(|_| "HTTPError".to_string())?;
+            let mut seen = HashSet::new();
+            let mut out = Vec::new();
+            for x in rows {
+                let mt = x
+                    .get("mediaType")
+                    .or_else(|| x.get("media_type"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if !mt.is_empty() && mt != "person" {
+                    continue;
+                }
+                let Some(id) = as_strict_i64(x.get("id")) else {
+                    continue;
+                };
+                if !seen.insert(id) {
+                    continue;
+                }
+                let Some(name) = x
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let detail = person_detail(&x);
+                out.push(json!({ "id": id, "name": name, "detail": detail }));
+                if out.len() >= 8 {
+                    break;
+                }
+            }
+            Ok(out)
+        }
+        "company" => {
+            let (s_url, s_key, s_conf) = seerr_cfg(rt);
+            if !s_conf {
+                return Ok(vec![]);
+            }
+            let client = SeerrAdminClient::new(&s_url, &s_key, 8.0);
+            let rows = client
+                .search_company(q)
+                .await
+                .map_err(|_| "HTTPError".to_string())?;
+            let mut seen = HashSet::new();
+            let mut out = Vec::new();
+            for x in rows {
+                let Some(id) = as_strict_i64(x.get("id")) else {
+                    continue;
+                };
+                if !seen.insert(id) {
+                    continue;
+                }
+                let Some(name) = x
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let detail = x
+                    .get("origin_country")
+                    .or_else(|| x.get("originCountry"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                out.push(json!({ "id": id, "name": name, "detail": detail }));
+                if out.len() >= 8 {
+                    break;
+                }
+            }
+            Ok(out)
+        }
         "series" => {
             let Some(ref s) = rt.sonarr else {
                 return Ok(vec![]);
             };
             let client = build_service_http_client(&s.upstream_url, 10.0)
                 .map_err(|_| "HTTPError".to_string())?;
+            let term = lookup_term(q, "tvdb");
             let r = client
                 .get(format!("{}/series/lookup", s.upstream_url))
                 .header("X-Api-Key", &s.backend_key)
-                .query(&[("term", q)])
+                .query(&[("term", term.as_str())])
                 .send()
                 .await
                 .map_err(|_| "HTTPError".to_string())?;
@@ -53,10 +181,11 @@ pub(super) async fn do_search(
             };
             let client = build_service_http_client(&rcfg.upstream_url, 10.0)
                 .map_err(|_| "HTTPError".to_string())?;
+            let term = lookup_term(q, "tmdb");
             let r = client
                 .get(format!("{}/movie/lookup", rcfg.upstream_url))
                 .header("X-Api-Key", &rcfg.backend_key)
-                .query(&[("term", q)])
+                .query(&[("term", term.as_str())])
                 .send()
                 .await
                 .map_err(|_| "HTTPError".to_string())?;

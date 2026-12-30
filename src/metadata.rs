@@ -1,6 +1,7 @@
-//! Radarr movie lookup for rule evaluation. Ratings, genres, and the other
-//! movie fields come from Radarr. There is no TMDB API key.
+//! Radarr movie lookup for rule evaluation, with optional best-effort
+//! enrichment from Seerr (credits, production companies, collection, adult).
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,6 +11,7 @@ use serde_json::{Map, Value, json};
 
 use crate::policy::{Decision, load_policy};
 use crate::rules::{RulesStore, evaluate, radarr_context};
+use crate::seerr_admin::SeerrAdminClient;
 use crate::util::build_service_http_client;
 
 /// Build a hardened HTTP client (no env proxy, no redirects).
@@ -172,6 +174,151 @@ pub fn movie_lookup_to_metadata(row: &Value) -> Value {
     })
 }
 
+/// Merge TMDB-derived fields from Seerr's `GET /api/v1/movie/{tmdbId}` into a
+/// normalized Radarr metadata object when Radarr's `/movie/lookup` omits them.
+pub fn merge_seerr_movie_metadata(meta: &mut Value, seerr_movie: &Value) {
+    let Some(obj) = meta.as_object_mut() else {
+        return;
+    };
+
+    // Credits (cast & crew/directors)
+    if let Some(scredits) = seerr_movie.get("credits").and_then(|v| v.as_object()) {
+        let cur_credits = obj
+            .entry("credits".to_string())
+            .or_insert_with(|| json!({ "crew": [], "cast": [] }));
+        if let Some(cobj) = cur_credits.as_object_mut() {
+            let crew_empty = cobj
+                .get("crew")
+                .and_then(|v| v.as_array())
+                .is_none_or(|a| a.is_empty());
+            if crew_empty {
+                if let Some(screw) = scredits.get("crew").and_then(|v| v.as_array()) {
+                    cobj.insert("crew".to_string(), Value::Array(screw.clone()));
+                }
+            }
+            let cast_empty = cobj
+                .get("cast")
+                .and_then(|v| v.as_array())
+                .is_none_or(|a| a.is_empty());
+            if cast_empty {
+                if let Some(scast) = scredits.get("cast").and_then(|v| v.as_array()) {
+                    cobj.insert("cast".to_string(), Value::Array(scast.clone()));
+                }
+            }
+        }
+    }
+
+    // Production companies (provides both all studio names and TMDB studio_id values)
+    if let Some(scompanies) = seerr_movie
+        .get("productionCompanies")
+        .and_then(|v| v.as_array())
+        .filter(|a| !a.is_empty())
+    {
+        let existing = obj
+            .get("production_companies")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let has_ids = existing.iter().any(|c| c.get("id").is_some());
+        if !has_ids {
+            let mut merged: Vec<Value> = Vec::with_capacity(scompanies.len() + existing.len());
+            let mut seen_names: HashSet<String> = HashSet::new();
+            for c in scompanies {
+                if let Some(name) = c
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    seen_names.insert(name.to_lowercase());
+                }
+                let mut item = Map::new();
+                if let Some(id) = c.get("id").filter(|v| !v.is_null()) {
+                    item.insert("id".to_string(), id.clone());
+                }
+                if let Some(name) = c.get("name").filter(|v| !v.is_null()) {
+                    item.insert("name".to_string(), name.clone());
+                }
+                if !item.is_empty() {
+                    merged.push(Value::Object(item));
+                }
+            }
+            for c in existing {
+                let keep = c
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|n| !seen_names.contains(&n.to_lowercase()));
+                if keep {
+                    merged.push(c);
+                }
+            }
+            obj.insert("production_companies".to_string(), Value::Array(merged));
+        }
+    }
+
+    // Collection ID fallback
+    if obj.get("belongs_to_collection").is_none_or(|v| v.is_null()) {
+        if let Some(cid) = seerr_movie
+            .get("collection")
+            .and_then(|c| c.get("id"))
+            .filter(|v| !v.is_null())
+        {
+            obj.insert("belongs_to_collection".to_string(), json!({ "id": cid }));
+        }
+    }
+
+    // Adult flag fallback
+    if obj.get("adult").and_then(|v| v.as_bool()) != Some(true)
+        && seerr_movie.get("adult").and_then(|v| v.as_bool()) == Some(true)
+    {
+        obj.insert("adult".to_string(), Value::Bool(true));
+    }
+}
+
+/// True when any enabled rule inspects fields that Radarr `/movie/lookup` omits
+/// and Seerr's `/api/v1/movie/{tmdbId}` supplies.
+pub fn rules_need_seerr_enrichment(rules: &[Value]) -> bool {
+    rules.iter().any(|r| {
+        if r.get("enabled").and_then(|v| v.as_bool()) == Some(false) {
+            return false;
+        }
+        r.get("conditions")
+            .and_then(|v| v.as_array())
+            .is_some_and(|conds| {
+                conds.iter().any(|c| {
+                    matches!(
+                        c.get("field").and_then(|v| v.as_str()),
+                        Some(
+                            "cast"
+                                | "director"
+                                | "studio"
+                                | "studio_id"
+                                | "collection_id"
+                                | "adult"
+                        )
+                    )
+                })
+            })
+    })
+}
+
+fn metadata_missing_seerr_fields(meta: &Value) -> bool {
+    let cast_empty = meta
+        .get("credits")
+        .and_then(|c| c.get("cast"))
+        .and_then(|v| v.as_array())
+        .is_none_or(|a| a.is_empty());
+    let crew_empty = meta
+        .get("credits")
+        .and_then(|c| c.get("crew"))
+        .and_then(|v| v.as_array())
+        .is_none_or(|a| a.is_empty());
+    let no_company_ids = meta
+        .get("production_companies")
+        .and_then(|v| v.as_array())
+        .is_none_or(|a| !a.iter().any(|c| c.get("id").is_some()));
+    (cast_empty && crew_empty) || no_company_ids
+}
+
 #[derive(Clone)]
 pub struct MetadataClassifier {
     pub policy_path: PathBuf,
@@ -180,11 +327,37 @@ pub struct MetadataClassifier {
     pub upstream_host: Option<String>,
     pub timeout_secs: f64,
     pub rules_store: Option<Arc<RulesStore>>,
+    pub seerr: Option<(String, String)>,
 }
 
 impl MetadataClassifier {
     pub async fn fetch_metadata(&self, tmdb_id: i64) -> Result<Value, String> {
         self.fetch_metadata_with_client(tmdb_id, None).await
+    }
+
+    pub async fn fetch_metadata_enriched(&self, tmdb_id: i64) -> Result<Value, String> {
+        let mut metadata = self.fetch_metadata_with_client(tmdb_id, None).await?;
+        self.enrich_from_seerr_best_effort(tmdb_id, &mut metadata)
+            .await;
+        Ok(metadata)
+    }
+
+    async fn enrich_from_seerr_best_effort(&self, tmdb_id: i64, metadata: &mut Value) {
+        let Some((ref seerr_url, ref seerr_key)) = self.seerr else {
+            return;
+        };
+        if seerr_url.is_empty() || seerr_key.is_empty() || !metadata_missing_seerr_fields(metadata)
+        {
+            return;
+        }
+        let client = SeerrAdminClient::new(seerr_url, seerr_key, self.timeout_secs.min(5.0));
+        match client.get_movie(tmdb_id).await {
+            Ok(seerr_movie) => merge_seerr_movie_metadata(metadata, &seerr_movie),
+            Err(e) => tracing::warn!(
+                "Seerr movie enrichment skipped for tmdb:{tmdb_id}: {}",
+                e.message
+            ),
+        }
     }
 
     pub async fn fetch_metadata_with_client(
@@ -257,13 +430,17 @@ impl MetadataClassifier {
                 root_folder: None,
             });
         }
-        let metadata = match lookup_row {
+        let mut metadata = match lookup_row {
             Some(row) => movie_lookup_to_metadata(row),
             None => {
                 self.fetch_metadata_with_client(tmdb_id, existing_client)
                     .await?
             }
         };
+        if rules_need_seerr_enrichment(&rules) {
+            self.enrich_from_seerr_best_effort(tmdb_id, &mut metadata)
+                .await;
+        }
         let ctx = radarr_context(&metadata, &policy);
         let (hit, _trace) = evaluate(&ctx, &rules, "radarr");
         if let Some(rule) = hit {

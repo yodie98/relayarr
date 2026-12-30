@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ArrowUpRight,
   Check,
@@ -24,75 +24,33 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SearchCombobox } from "@/components/SearchCombobox";
+import {
+  ConditionValue,
+  OP_LABELS,
+  RADARR_FIELDS,
+  SONARR_FIELDS,
+  chipText,
+  conditionText,
+  convertConditionValue,
+  defaultOpForField,
+  defaultValueFor,
+  fieldLabel,
+  formatValue,
+  opsForField,
+  parseConditionValue,
+  type Cond,
+} from "@/components/RuleConditionValue";
 import { api, fmtRelativeTs, fmtTs, type SearchHit } from "@/api";
-
-type Kind = "int" | "float" | "str" | "bool" | "list_str" | "list_int";
-const RADARR_FIELDS: Record<string, Kind> = {
-  tmdb_id: "int", imdb_id: "str", title: "str", year: "int", release_age_days: "int", is_current_year: "bool",
-  rating: "float", votes: "int", imdb_rating: "float", imdb_votes: "int",
-  trakt_rating: "float", trakt_votes: "int", metacritic: "float", rotten_tomatoes: "float",
-  runtime: "int",
-  popularity: "float", original_language: "str", genre: "list_str", studio_id: "list_int",
-  studio: "list_str", collection_id: "int", director: "list_str", cast: "list_str",
-  in_approved_snapshot: "bool", adult: "bool",
-};
-const SONARR_FIELDS: Record<string, Kind> = {
-  tvdb_id: "int", tvmaze_id: "int", tvrage_id: "int", imdb_id: "str", tmdb_id: "int", title: "str", year: "int",
-  rating: "float", votes: "int", imdb_rating: "float", imdb_votes: "int",
-  is_current_year: "bool",
-  genre: "list_str", network: "str", seasons_count: "int", monitored_seasons_count: "int",
-  requested_profile_id: "int",
-};
-// Exact per-field operators mirroring src/rules.rs schema_field() so the UI
-// never offers an operator the backend rejects with HTTP 400.
-const NUM_CMP = ["eq", "ne", "gt", "gte", "lt", "lte"];
-const ID_OPS = ["eq", "ne", "in_list"];
-const LIST_OPS = ["contains", "not_contains", "contains_any", "contains_all"];
-const FIELD_OPS: Record<string, string[]> = {
-  tmdb_id: ID_OPS, tvdb_id: ID_OPS, tvmaze_id: ID_OPS, tvrage_id: ID_OPS, imdb_id: ID_OPS, collection_id: ID_OPS, requested_profile_id: ID_OPS,
-  title: ["eq", "ne", "contains"], network: ["eq", "ne", "contains"],
-  original_language: ["eq", "ne", "in_list"],
-  year: NUM_CMP, release_age_days: NUM_CMP, votes: NUM_CMP, imdb_votes: NUM_CMP, trakt_votes: NUM_CMP, runtime: NUM_CMP,
-  seasons_count: NUM_CMP, monitored_seasons_count: NUM_CMP,
-  rating: NUM_CMP, imdb_rating: NUM_CMP, trakt_rating: NUM_CMP, metacritic: NUM_CMP, rotten_tomatoes: NUM_CMP, popularity: NUM_CMP,
-  genre: LIST_OPS, studio_id: LIST_OPS, studio: LIST_OPS, director: LIST_OPS, cast: LIST_OPS,
-  in_approved_snapshot: ["is_true", "is_false"], adult: ["is_true", "is_false"],
-  is_current_year: ["is_true", "is_false"],
-};
-const opsForField = (field: string, kind: Kind) =>
-  FIELD_OPS[field] || (kind === "bool" ? ["is_true", "is_false"] : kind.startsWith("list_") ? LIST_OPS : NUM_CMP);
-const OP_LABELS: Record<string, string> = {
-  eq: "is", ne: "is not", gt: ">", gte: "≥", lt: "<", lte: "≤",
-  contains: "contains", not_contains: "does not contain",
-  contains_any: "contains any of", contains_all: "contains all of",
-  in_list: "is any of", is_true: "is true", is_false: "is false",
-};
-const GENRES = ["Action", "Adventure", "Animation", "Comedy", "Crime", "Documentary", "Drama", "Family",
-  "Fantasy", "History", "Horror", "Music", "Mystery", "Romance", "Science Fiction", "Thriller", "War", "Western"];
-
-const FIELD_LABELS: Record<string, string> = {
-  tmdb_id: "TMDB ID", tvdb_id: "TVDB ID", tvmaze_id: "TVmaze ID", tvrage_id: "TVRage ID", imdb_id: "IMDb ID", title: "Title", year: "Year",
-  release_age_days: "Release age (days)", is_current_year: "Current year or newer",
-  rating: "TMDB rating", votes: "TMDB votes", imdb_rating: "IMDb rating", imdb_votes: "IMDb votes",
-  trakt_rating: "Trakt rating", trakt_votes: "Trakt votes", metacritic: "Metacritic", rotten_tomatoes: "Rotten Tomatoes",
-  runtime: "Runtime (min)", popularity: "Popularity", original_language: "Original language",
-  genre: "Genre", studio_id: "Studio (TMDB id)", studio: "Studio", collection_id: "Collection ID",
-  director: "Director", cast: "Cast", in_approved_snapshot: "In approved snapshot (RADARR_POLICY_FILE)", adult: "Adult",
-  network: "Network", seasons_count: "Seasons", monitored_seasons_count: "Monitored seasons",
-  requested_profile_id: "Requested profile",
-};
 
 const UPGRADED_PILL = "border-emerald-500/35 bg-emerald-500/15 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300";
 const DEFAULT_PILL = "border-sky-500/35 bg-sky-500/15 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300";
@@ -211,210 +169,6 @@ const TEMPLATES: Record<"radarr" | "sonarr", RuleTemplate[]> = {
     },
   ],
 };
-const fieldLabel = (f: string, service?: "radarr" | "sonarr") => {
-  if (service === "sonarr" && f === "imdb_rating") return "Rating";
-  if (service === "sonarr" && f === "imdb_votes") return "Votes";
-  return FIELD_LABELS[f] || f;
-};
-
-interface Cond { field: string; op: string; value: string | string[] | number[] }
-
-function parseValue(kind: Kind, op: string, raw: string | string[] | number[]): unknown {
-  if (Array.isArray(raw)) return raw;
-  if (op === "is_true" || op === "is_false") return true;
-  const s = String(raw);
-  if (op === "in_list") {
-    const parts = s.split(",").map((x) => x.trim()).filter(Boolean);
-    return kind === "int" ? parts.map((p) => parseInt(p, 10)) : parts;
-  }
-  if (kind === "int" || kind === "list_int") return parseInt(s, 10);
-  if (kind === "float") return parseFloat(s);
-  return s;
-}
-
-function asStringArray(v: string | string[] | number[]): string[] {
-  return Array.isArray(v) ? v.map(String) : v ? [v] : [];
-}
-
-/** Multi-select chip editor backed by async search (cast/director/studio/genre). */
-function MultiSearchEditor({ values, onChange, fetcher, staticOptions, placeholder }: {
-  values: string[];
-  onChange: (v: string[]) => void;
-  fetcher?: (q: string) => Promise<SearchHit[]>;
-  staticOptions?: string[];
-  placeholder: string;
-}) {
-  const [open, setOpen] = useState(false);
-  const [input, setInput] = useState("");
-  const [options, setOptions] = useState<SearchHit[]>([]);
-  const [loading, setLoading] = useState(false);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    if (staticOptions) {
-      setOptions(staticOptions.map((n, i) => ({ id: i, name: n, detail: "" })));
-      return;
-    }
-    if (!fetcher) return;
-    if (timer.current) clearTimeout(timer.current);
-    if (input.trim().length < 2) { setOptions([]); return; }
-    setLoading(true);
-    timer.current = setTimeout(async () => {
-      try { setOptions(await fetcher(input.trim())); } catch { setOptions([]); } finally { setLoading(false); }
-    }, 250);
-    return () => { if (timer.current) clearTimeout(timer.current); };
-  }, [input, open, fetcher, staticOptions]);
-
-  function add(name: string) {
-    const n = name.trim();
-    if (!n || values.some((v) => v.toLowerCase() === n.toLowerCase())) return;
-    onChange([...values, n]);
-    setInput("");
-  }
-
-  return (
-    <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-      {values.map((v) => (
-        <Badge key={v} variant="secondary" className="gap-1">
-          {v}
-          <Button type="button" variant="ghost" size="icon-xs" aria-label={`Remove ${v}`} onClick={() => onChange(values.filter((x) => x !== v))}><X /></Button>
-        </Badge>
-      ))}
-      <Popover open={open} onOpenChange={setOpen}>
-        <PopoverTrigger asChild>
-          <Button type="button" variant="outline" size="sm"><Plus className="size-3.5" />{placeholder}</Button>
-        </PopoverTrigger>
-        <PopoverContent className="w-[min(20rem,calc(100vw-2rem))] p-0" align="start">
-          <Command shouldFilter={!fetcher}>
-            <CommandInput placeholder="Type to search…" value={input} onValueChange={setInput} />
-            <CommandList>
-              <CommandEmpty>{loading ? "Searching…" : fetcher ? "Type at least 2 characters." : "No results."}</CommandEmpty>
-              <CommandGroup>
-                {options.filter((o) => !values.some((v) => v.toLowerCase() === o.name.toLowerCase())).map((o) => (
-                  <CommandItem key={o.id} value={`${o.name} ${o.id}`} onSelect={() => add(o.name)}>
-                    <span className="flex-1 truncate">{o.name}</span>
-                    {o.detail && <span className="text-xs text-muted-foreground">{o.detail}</span>}
-                  </CommandItem>
-                ))}
-                {fetcher && input.trim().length >= 2 && !options.some((o) => o.name.toLowerCase() === input.trim().toLowerCase()) && (
-                  <CommandItem value={`use-${input}`} onSelect={() => add(input.trim())}>
-                    <span className="ml-2">Add “{input.trim()}” as typed</span>
-                  </CommandItem>
-                )}
-              </CommandGroup>
-            </CommandList>
-          </Command>
-        </PopoverContent>
-      </Popover>
-    </span>
-  );
-}
-
-/** Plain chips editor (numeric ids / typed lists). */
-function ChipsInput({ values, onChange, numeric, placeholder }: { values: (string | number)[]; onChange: (v: (string | number)[]) => void; numeric?: boolean; placeholder: string }) {
-  const [text, setText] = useState("");
-  function add() {
-    const t = text.trim();
-    if (!t) return;
-    const v = numeric ? parseInt(t, 10) : t;
-    if ((numeric && Number.isNaN(v as number)) || values.includes(v as never)) { setText(""); return; }
-    onChange([...values, v as string | number]);
-    setText("");
-  }
-  return (
-    <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-      {values.map((v, i) => (
-        <Badge key={i} variant="secondary" className="gap-1">
-          {String(v)}
-          <Button type="button" variant="ghost" size="icon-xs" aria-label={`Remove ${v}`} onClick={() => onChange(values.filter((_, j) => j !== i))}><X /></Button>
-        </Badge>
-      ))}
-      <span className="flex items-center gap-1">
-        <Input className="w-32" value={text} onChange={(e) => setText(e.target.value)} placeholder={placeholder}
-          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); add(); } }} />
-        <Button type="button" variant="outline" size="sm" onClick={add}><Plus className="size-3.5" />Add</Button>
-      </span>
-    </span>
-  );
-}
-
-function ConditionValue({ service, cond, onChange }: { service: string; cond: Cond; onChange: (v: Cond["value"]) => void }) {
-  const fields = service === "radarr" ? RADARR_FIELDS : SONARR_FIELDS;
-  const kind = fields[cond.field];
-  if (cond.op === "is_true" || cond.op === "is_false") return null;
-
-  const multi = cond.op === "contains_any" || cond.op === "contains_all";
-  if (multi && kind === "list_str") {
-    const values = asStringArray(cond.value);
-    if (cond.field === "genre")
-      return <MultiSearchEditor values={values} onChange={onChange} staticOptions={GENRES} placeholder="Add genre" />;
-    return <ChipsInput values={values} onChange={(v) => onChange(v.map(String))} placeholder={cond.field === "studio" ? "Studio" : "Name"} />;
-  }
-  if (multi && kind === "list_int")
-    return <ChipsInput values={asStringArray(cond.value)} onChange={(v) => onChange(v.map(Number))} numeric placeholder="Company id" />;
-  if (cond.op === "in_list")
-    return <ChipsInput values={asStringArray(cond.value)} onChange={(v: (string | number)[]) => onChange(v as unknown as Cond["value"])} numeric={kind === "int"} placeholder={kind === "int" ? "Add id" : "Add value"} />;
-
-  const single = Array.isArray(cond.value) ? cond.value.join(", ") : cond.value;
-  if (cond.field === "genre")
-    return <SearchCombobox value={single} onChange={(v) => onChange(v)} staticOptions={GENRES} placeholder="Pick a genre…" className="w-full min-w-0 flex-1" />;
-  if (cond.field === "title")
-    return (
-      <SearchCombobox
-        value={single}
-        onChange={(v) => onChange(v)}
-        fetcher={service === "radarr" ? api.searchMovie : api.searchSeries}
-        placeholder={service === "radarr" ? "Search movies…" : "Search series…"}
-        className="w-full min-w-0 flex-1"
-      />
-    );
-  return (
-    <Input
-      className="w-full min-w-0 flex-1"
-      value={single}
-      onChange={(e) => onChange(e.target.value)}
-      placeholder={kind === "list_int" ? "TMDB numeric id" : "Value"}
-      inputMode={kind === "int" || kind === "float" || kind === "list_int" ? "decimal" : undefined}
-    />
-  );
-}
-
-const NO_GROUP_FIELDS = new Set(["year", "tmdb_id", "tvdb_id", "tvmaze_id", "tvrage_id", "collection_id", "studio_id", "requested_profile_id"]);
-
-function formatValue(v: unknown, field?: string): string {
-  if (Array.isArray(v)) return v.map((item) => formatValue(item, field)).join(", ");
-  if (typeof v === "number") {
-    return field && NO_GROUP_FIELDS.has(field) ? String(v) : v.toLocaleString("en-US");
-  }
-  if (typeof v === "boolean") return v ? "true" : "false";
-  if (v === null || v === undefined) return "—";
-  return String(v);
-}
-
-// Chip text must stay short even for single list-valued conditions
-// (a 40-name cast contains_any is still one chip).
-function formatChipValue(v: unknown, field?: string): string {
-  if (Array.isArray(v)) {
-    const shown = v.slice(0, 3).map((item) => formatValue(item, field)).join(", ");
-    return v.length > 3 ? `${shown} +${v.length - 3} more` : shown;
-  }
-  const s = formatValue(v, field);
-  return s.length > 42 ? `${s.slice(0, 42)}…` : s;
-}
-
-function conditionText(c: any, service?: "radarr" | "sonarr"): string {
-  const label = fieldLabel(c.field, service);
-  if (c.op === "is_true") return `${label} is true`;
-  if (c.op === "is_false") return `${label} is false`;
-  return `${label} ${OP_LABELS[c.op] || c.op} ${formatValue(c.value !== undefined ? c.value : c.expected, c.field)}`;
-}
-
-function chipText(c: any, service?: "radarr" | "sonarr"): string {
-  if (c.op === "is_true" || c.op === "is_false") return conditionText(c, service);
-  return `${fieldLabel(c.field, service)} ${OP_LABELS[c.op] || c.op} ${formatChipValue(c.value, c.field)}`;
-}
-
 const byPriority = (a: any, b: any) => (a.priority ?? 100) - (b.priority ?? 100) || String(a.name || "").localeCompare(String(b.name || ""));
 const nextPriority = (list: any[]) => (list.length ? Math.max(...list.map((r) => r.priority ?? 100)) + 10 : 10);
 
@@ -478,7 +232,11 @@ function RuleForm({ service, profiles, rootFolders, initialRule, appendPriority,
       priority: initialRule?.priority ?? appendPriority,
       enabled,
       match: matchMode,
-      conditions: conds.map((c) => ({ field: c.field, op: c.op, value: parseValue(fields[c.field], c.op, c.value) })),
+      conditions: conds.map((c) => ({
+        field: c.field,
+        op: c.op,
+        value: parseConditionValue(c.field, service, fields[c.field], c.op, c.value),
+      })),
       action,
     };
   }
@@ -650,27 +408,43 @@ function RuleForm({ service, profiles, rootFolders, initialRule, appendPriority,
 
           <div className="space-y-2">
             {conds.map((c, i) => (
-              <div key={i} className="flex flex-col gap-2 rounded-lg border bg-card p-2.5 sm:flex-row sm:items-center">
+              <div key={i} className="flex flex-col gap-2 rounded-lg border bg-card p-2.5 sm:flex-row sm:items-start">
                 <div className="grid grid-cols-1 gap-2 sm:flex sm:shrink-0 sm:items-center">
                   <Select
                     value={c.field}
-                    onValueChange={(v) => setConds(conds.map((x, j) => j === i ? { field: v, op: opsForField(v, fields[v])[0], value: "" } : x))}
+                    onValueChange={(v) => {
+                      const nextOp = defaultOpForField(v, fields[v]);
+                      setConds(
+                        conds.map((x, j) =>
+                          j === i ? { field: v, op: nextOp, value: defaultValueFor(nextOp) } : x,
+                        ),
+                      );
+                    }}
                   >
                     <SelectTrigger className="w-full sm:w-52"><SelectValue /></SelectTrigger>
                     <SelectContent>{Object.keys(fields).filter((f) => service !== "sonarr" || (f !== "rating" && f !== "votes") || c.field === f).map((f) => <SelectItem key={f} value={f}>{fieldLabel(f, service)}</SelectItem>)}</SelectContent>
                   </Select>
                   <Select
                     value={c.op}
-                    onValueChange={(v) => setConds(conds.map((x, j) => j === i ? { ...x, op: v, value: "" } : x))}
+                    onValueChange={(v) =>
+                      setConds(
+                        conds.map((x, j) =>
+                          j === i
+                            ? { ...x, op: v, value: convertConditionValue(fields[x.field], x.op, v, x.value) }
+                            : x,
+                        ),
+                      )
+                    }
                   >
-                    <SelectTrigger className="w-full sm:w-36"><SelectValue /></SelectTrigger>
+                    <SelectTrigger className="w-full sm:w-40"><SelectValue /></SelectTrigger>
                     <SelectContent>{opsForField(c.field, fields[c.field]).map((op) => <SelectItem key={op} value={op}>{OP_LABELS[op] || op}</SelectItem>)}</SelectContent>
                   </Select>
                 </div>
-                <div className="flex min-w-0 flex-1 items-center gap-2">
+                <div className="flex min-w-0 flex-1 items-start gap-2">
                   <ConditionValue
                     service={service}
                     cond={c}
+                    profiles={profiles}
                     onChange={(v) => setConds(conds.map((x, j) => j === i ? { ...x, value: v } : x))}
                   />
                   <Button
@@ -694,8 +468,9 @@ function RuleForm({ service, profiles, rootFolders, initialRule, appendPriority,
             variant="outline"
             size="sm"
             onClick={() => {
-              const f = Object.keys(fields)[0];
-              setConds([...conds, { field: f, op: opsForField(f, fields[f])[0], value: "" }]);
+              const f = "imdb_rating";
+              const op = defaultOpForField(f, fields[f]);
+              setConds([...conds, { field: f, op, value: defaultValueFor(op) }]);
             }}
           >
             <Plus className="size-3.5" /> Add condition
@@ -815,10 +590,10 @@ function RuleForm({ service, profiles, rootFolders, initialRule, appendPriority,
                   <div className="divide-y">
                     {(testRes.rules_trace?.[0]?.checks || []).map((c: any, ci: number) => (
                       <div key={ci} className="flex flex-wrap items-center justify-between gap-2 py-1.5 first:pt-0 last:pb-0">
-                        <span className="text-foreground/90">{conditionText(c, service)}</span>
+                        <span className="text-foreground/90">{conditionText(c, service, profiles)}</span>
                         <span className="flex items-center gap-1.5 text-muted-foreground">
-                          <span className="max-w-44 truncate font-mono text-[11px]" title={formatValue(c.actual, c.field)}>
-                            {formatValue(c.actual, c.field)}
+                          <span className="max-w-44 truncate font-mono text-[11px]" title={formatValue(c.actual, c.field, profiles)}>
+                            {formatValue(c.actual, c.field, profiles)}
                           </span>
                           {c.pass
                             ? <Check className="size-3.5 shrink-0 text-emerald-500" />
@@ -854,8 +629,9 @@ function RuleForm({ service, profiles, rootFolders, initialRule, appendPriority,
 }
 
 /** Clean modal for testing any movie/series against the active rule list. */
-function TestRulesDialog({ service, open, onOpenChange, initialId }: {
+function TestRulesDialog({ service, profiles, open, onOpenChange, initialId }: {
   service: "radarr" | "sonarr";
+  profiles: any[];
   open: boolean;
   onOpenChange: (o: boolean) => void;
   initialId?: number;
@@ -975,10 +751,10 @@ function TestRulesDialog({ service, open, onOpenChange, initialId }: {
                       <ul className="mt-2 divide-y border-t pt-1.5">
                         {t.checks.map((c: any, i: number) => (
                           <li key={i} className="flex flex-wrap items-center justify-between gap-2 py-1 text-xs first:pt-0 last:pb-0">
-                            <span className="text-foreground/90">{conditionText(c, service)}</span>
+                            <span className="text-foreground/90">{conditionText(c, service, profiles)}</span>
                             <span className="flex items-center gap-1.5 text-muted-foreground">
-                              <span className="max-w-44 truncate font-mono text-[11px]" title={formatValue(c.actual, c.field)}>
-                                {formatValue(c.actual, c.field)}
+                              <span className="max-w-44 truncate font-mono text-[11px]" title={formatValue(c.actual, c.field, profiles)}>
+                                {formatValue(c.actual, c.field, profiles)}
                               </span>
                               {c.pass
                                 ? <Check className="size-3.5 shrink-0 text-emerald-500" />
@@ -999,9 +775,10 @@ function TestRulesDialog({ service, open, onOpenChange, initialId }: {
   );
 }
 
-function SortableRuleRow({ rule, service, stat, onEdit, onDelete, onDuplicate, onToggle }: {
+function SortableRuleRow({ rule, service, profiles, stat, onEdit, onDelete, onDuplicate, onToggle }: {
   rule: any;
   service: "radarr" | "sonarr";
+  profiles: any[];
   stat?: { hits: number; last_ts: number };
   onEdit: (r: any) => void;
   onDelete: (r: any) => void;
@@ -1033,12 +810,12 @@ function SortableRuleRow({ rule, service, stat, onEdit, onDelete, onDuplicate, o
               <Badge variant="outline" className="px-1.5 py-0 text-[10px] uppercase">ANY</Badge>
             )}
             {(rule.conditions || []).slice(0, 2).map((c: any, i: number) => (
-              <span key={i} title={conditionText(c, service)} className="rounded-md bg-muted px-2 py-0.5 text-xs text-foreground/80">
-                {chipText(c, service)}
+              <span key={i} title={conditionText(c, service, profiles)} className="rounded-md bg-muted px-2 py-0.5 text-xs text-foreground/80">
+                {chipText(c, service, profiles)}
               </span>
             ))}
             {(rule.conditions || []).length > 2 && (
-              <span title={(rule.conditions || []).slice(2).map((c: any) => conditionText(c, service)).join(rule.match === "any" ? " OR " : " AND ")} className="rounded-md bg-muted px-2 py-0.5 text-xs text-foreground/80">
+              <span title={(rule.conditions || []).slice(2).map((c: any) => conditionText(c, service, profiles)).join(rule.match === "any" ? " OR " : " AND ")} className="rounded-md bg-muted px-2 py-0.5 text-xs text-foreground/80">
                 +{(rule.conditions || []).length - 2}
               </span>
             )}
@@ -1266,7 +1043,7 @@ function RulesPanel({ service, initialPreviewId, onCountChange }: { service: "ra
                   </TableHeader>
                   <TableBody>
                     {rules.map((r: any) => (
-                      <SortableRuleRow key={r.id} rule={r} service={service} stat={stats[r.id] || stats[r.name]} onEdit={openEdit} onDelete={setConfirmDelete} onDuplicate={duplicate} onToggle={toggle} />
+                      <SortableRuleRow key={r.id} rule={r} service={service} profiles={profiles} stat={stats[r.id] || stats[r.name]} onEdit={openEdit} onDelete={setConfirmDelete} onDuplicate={duplicate} onToggle={toggle} />
                     ))}
                   </TableBody>
                 </Table>
@@ -1304,6 +1081,7 @@ function RulesPanel({ service, initialPreviewId, onCountChange }: { service: "ra
 
       <TestRulesDialog
         service={service}
+        profiles={profiles}
         open={testOpen}
         onOpenChange={setTestOpen}
         initialId={initialPreviewId}

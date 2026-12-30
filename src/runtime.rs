@@ -141,6 +141,27 @@ impl GatewayState {
 }
 
 pub fn build_active_gateway(runtime: Arc<GatewayRuntime>) -> Result<ActiveGateway, String> {
+    let seerr_pair = {
+        let snap = runtime.settings_store.snapshot();
+        let url = snap["seerr"]
+            .get("url")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        let key = snap["seerr"]
+            .get("api_key")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if !url.is_empty() && !key.is_empty() {
+            Some((url, key))
+        } else {
+            None
+        }
+    };
+
     let radarr = if let Some(ref rcfg) = runtime.radarr {
         let classifier = MetadataClassifier {
             policy_path: runtime.policy_path.clone(),
@@ -149,6 +170,7 @@ pub fn build_active_gateway(runtime: Arc<GatewayRuntime>) -> Result<ActiveGatewa
             upstream_host: rcfg.upstream_host.clone(),
             timeout_secs: 8.0,
             rules_store: Some(Arc::clone(&runtime.rules_store)),
+            seerr: seerr_pair,
         };
         Some(Arc::new(RadarrAdapter::new(
             rcfg.clone(),
