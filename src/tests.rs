@@ -2141,6 +2141,7 @@ async fn test_short_upstream_json_returns_error() {
             upstream_host: None,
             timeout_secs: 5.0,
             rules_store: None,
+            seerr: None,
         },
         None,
         None,
@@ -3695,6 +3696,7 @@ fn test_radarr_adapter_validates_upstream_url() {
                 upstream_host: None,
                 timeout_secs: 5.0,
                 rules_store: None,
+                seerr: None,
             },
             None,
             None,
@@ -3962,6 +3964,7 @@ async fn test_truncated_upstream_stream_fails_closed_across_adapters() {
             upstream_host: None,
             timeout_secs: 5.0,
             rules_store: None,
+            seerr: None,
         },
         Some(Arc::clone(&store)),
         None,
@@ -4138,6 +4141,7 @@ async fn test_radarr_put_movie_preserves_caller_minimum_availability() {
             upstream_host: None,
             timeout_secs: 5.0,
             rules_store: None,
+            seerr: None,
         },
         None,
         None,
@@ -4453,6 +4457,7 @@ async fn test_pr3_raw_sonarr_get_single_radarr_lookups_and_arc_actions() {
             upstream_host: None,
             timeout_secs: 5.0,
             rules_store: Some(rules_store),
+            seerr: None,
         },
         None,
         None,
@@ -4529,4 +4534,438 @@ async fn test_pr3_raw_sonarr_get_single_radarr_lookups_and_arc_actions() {
         )
         .await;
     assert_eq!(cmd_resp.status(), StatusCode::OK);
+}
+
+#[test]
+fn test_rule_matching_case_insensitive_language_and_network_in_list() {
+    let policy = load_policy(repo_policy_path()).unwrap();
+
+    // Radarr returns full language name ("English"), while rules may specify "en" or "english".
+    let meta = movie_lookup_to_metadata(&json!({
+        "tmdbId": 27205,
+        "imdbId": "tt1375666",
+        "title": "Inception",
+        "year": 2010,
+        "originalLanguage": { "id": 1, "name": "English" }
+    }));
+    let ctx = radarr_context(&meta, &policy);
+
+    let lang_iso_rule = validate_rule(
+        &json!({
+            "name": "English ISO",
+            "priority": 10,
+            "conditions": [
+                { "field": "original_language", "op": "eq", "value": "en" },
+                { "field": "title", "op": "eq", "value": "inception" },
+                { "field": "imdb_id", "op": "eq", "value": "TT1375666" }
+            ],
+            "action": { "profile_id": 14, "profile_name": "4K" }
+        }),
+        "radarr",
+        None,
+    )
+    .unwrap();
+    let (hit, _) = evaluate(&ctx, &[lang_iso_rule], "radarr");
+    assert!(hit.is_some());
+
+    let lang_list_rule = validate_rule(
+        &json!({
+            "name": "English or Japanese",
+            "priority": 20,
+            "conditions": [
+                { "field": "original_language", "op": "in_list", "value": ["ja", "english"] }
+            ],
+            "action": { "profile_id": 14, "profile_name": "4K" }
+        }),
+        "radarr",
+        None,
+    )
+    .unwrap();
+    let (hit2, _) = evaluate(&ctx, &[lang_list_rule], "radarr");
+    assert!(hit2.is_some());
+
+    // Sonarr network supports in_list with case-insensitive matching.
+    let s_ctx = sonarr_context(
+        &json!({
+            "tvdbId": 81189,
+            "title": "Breaking Bad",
+            "year": 2008,
+            "network": "AMC"
+        }),
+        &[],
+        Some(9),
+    );
+    let net_rule = validate_rule(
+        &json!({
+            "name": "Prestige Networks",
+            "priority": 10,
+            "conditions": [
+                { "field": "network", "op": "in_list", "value": ["HBO", "amc", "FX"] }
+            ],
+            "action": { "profile_id": 14, "profile_name": "4K" }
+        }),
+        "sonarr",
+        None,
+    )
+    .unwrap();
+    let (s_hit, _) = evaluate(&s_ctx, &[net_rule], "sonarr");
+    assert!(s_hit.is_some());
+}
+
+#[tokio::test]
+async fn test_seerr_search_and_movie_enrichment_for_cast_director_and_studios() {
+    use crate::metadata::MetadataClassifier;
+    use axum::extract::Query;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
+
+    // Mock Radarr: /movie/lookup omits credits and studio_id (real Radarr behavior);
+    // /credit returns movie credits for library preview.
+    let radarr_app = Router::new()
+        .route(
+            "/api/v3/movie/lookup",
+            get(|Query(q): Query<HashMap<String, String>>| async move {
+                let term = q.get("term").cloned().unwrap_or_default();
+                if term == "tmdb:27205" {
+                    Json(json!([{
+                        "tmdbId": 27205,
+                        "imdbId": "tt1375666",
+                        "title": "Inception",
+                        "year": 2010,
+                        "studio": "Warner Bros. Pictures",
+                        "genres": ["Action", "Science Fiction"],
+                        "originalLanguage": { "id": 1, "name": "English" },
+                        "ratings": { "imdb": { "value": 8.8, "votes": 2500000 } }
+                    }]))
+                } else {
+                    Json(json!([]))
+                }
+            }),
+        )
+        .route(
+            "/api/v3/movie",
+            get(|| async {
+                Json(json!([{
+                    "id": 42,
+                    "tmdbId": 27205,
+                    "title": "Inception",
+                    "year": 2010,
+                    "monitored": true,
+                    "qualityProfileId": 9,
+                    "tags": []
+                }]))
+            }),
+        )
+        .route(
+            "/api/v3/credit",
+            get(|Query(q): Query<HashMap<String, String>>| async move {
+                if q.get("movieId").map(String::as_str) == Some("42") {
+                    Json(json!([
+                        { "personName": "Leonardo DiCaprio", "type": "cast", "order": 0 },
+                        { "personName": "Christopher Nolan", "type": "crew", "job": "Director" }
+                    ]))
+                } else {
+                    Json(json!([]))
+                }
+            }),
+        )
+        .route(
+            "/api/v3/qualityProfile",
+            get(|| async {
+                Json(json!([
+                    { "id": 9, "name": "1080p" },
+                    { "id": 15, "name": "4K" }
+                ]))
+            }),
+        );
+    let r_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let r_addr = r_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(r_listener, radarr_app).await;
+    });
+
+    // Mock Sonarr: verifies numeric search prefix `tvdb:81189`.
+    let sonarr_app = Router::new().route(
+        "/api/v3/series/lookup",
+        get(|Query(q): Query<HashMap<String, String>>| async move {
+            let term = q.get("term").cloned().unwrap_or_default();
+            if term == "tvdb:81189" {
+                Json(json!([{ "tvdbId": 81189, "title": "Breaking Bad", "year": 2008 }]))
+            } else {
+                Json(json!([]))
+            }
+        }),
+    );
+    let s_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let s_addr = s_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(s_listener, sonarr_app).await;
+    });
+
+    // Mock Seerr: /api/v1/search (person), /api/v1/search/company, /api/v1/movie/{id}.
+    let seerr_app = Router::new()
+        .route(
+            "/api/v1/search",
+            get(|| async {
+                Json(json!({
+                    "page": 1,
+                    "results": [
+                        {
+                            "id": 6193,
+                            "name": "Leonardo DiCaprio",
+                            "mediaType": "person",
+                            "knownFor": [{ "title": "Inception" }, { "title": "Titanic" }]
+                        },
+                        {
+                            "id": 27205,
+                            "title": "Inception",
+                            "mediaType": "movie"
+                        }
+                    ]
+                }))
+            }),
+        )
+        .route(
+            "/api/v1/search/company",
+            get(|| async {
+                Json(json!({
+                    "page": 1,
+                    "results": [
+                        { "id": 41077, "name": "A24", "origin_country": "US" }
+                    ]
+                }))
+            }),
+        )
+        .route(
+            "/api/v1/movie/27205",
+            get(|| async {
+                Json(json!({
+                    "id": 27205,
+                    "adult": false,
+                    "productionCompanies": [
+                        { "id": 174, "name": "Warner Bros. Pictures" },
+                        { "id": 9996, "name": "Syncopy" }
+                    ],
+                    "credits": {
+                        "cast": [
+                            { "id": 6193, "name": "Leonardo DiCaprio" },
+                            { "id": 24045, "name": "Joseph Gordon-Levitt" }
+                        ],
+                        "crew": [
+                            { "id": 525, "name": "Christopher Nolan", "job": "Director" }
+                        ]
+                    }
+                }))
+            }),
+        );
+    let seerr_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let seerr_addr = seerr_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(seerr_listener, seerr_app).await;
+    });
+
+    // 1. MetadataClassifier enriches Radarr lookup with Seerr credits & studio IDs.
+    let dir = TempDir::new().unwrap();
+    let rules_store = Arc::new(RulesStore::open(dir.path().join("rules.json")));
+    rules_store
+        .save(&[json!({
+            "id": "r-cast",
+            "service": "radarr",
+            "name": "Favorite Cast",
+            "enabled": true,
+            "priority": 10,
+            "conditions": [
+                { "field": "cast", "op": "contains_any", "value": ["Tom Hanks", "Leonardo DiCaprio"] },
+                { "field": "studio_id", "op": "contains_any", "value": [9996] }
+            ],
+            "action": { "profile_id": 15, "profile_name": "4K" }
+        })])
+        .unwrap();
+
+    let classifier = MetadataClassifier {
+        policy_path: repo_policy_path(),
+        upstream_url: format!("http://{r_addr}/api/v3"),
+        backend_key: "B".repeat(36),
+        upstream_host: None,
+        timeout_secs: 5.0,
+        rules_store: Some(Arc::clone(&rules_store)),
+        seerr: Some((
+            format!("http://{seerr_addr}"),
+            "seerr-test-key-0123456789".to_string(),
+        )),
+    };
+    let decision = classifier.classify(27205).await.unwrap();
+    assert_eq!(decision.profile_id, Some(15));
+    assert_eq!(decision.rule_name.as_deref(), Some("Favorite Cast"));
+
+    // 2. Admin search endpoints (person, company, numeric movie/series IDs), preview, and library preview.
+    let admin_key = "A".repeat(40);
+    let admin_key_path = write_secret(&dir, "admin.key", &admin_key);
+    let radarr_caller = write_secret(&dir, "radarr.caller", &"C".repeat(40));
+    let radarr_backend = write_secret(&dir, "radarr.backend", &"B".repeat(40));
+    let sonarr_caller = write_secret(&dir, "sonarr.caller", &"D".repeat(40));
+    let sonarr_backend = write_secret(&dir, "sonarr.backend", &"E".repeat(40));
+
+    let settings_path = dir.path().join("settings.json");
+    let ss = SettingsStore::open(&settings_path).unwrap();
+    ss.update(&json!({
+        "seerr": { "url": format!("http://{seerr_addr}"), "api_key": "seerr-test-key-0123456789" }
+    }))
+    .unwrap();
+
+    let mut env = HashMap::new();
+    env.insert(
+        "RELAYARR_STATE_DIR".into(),
+        dir.path().display().to_string(),
+    );
+    env.insert("RELAYARR_ADMIN_KEY_FILE".into(), admin_key_path);
+    env.insert("RADARR_URL".into(), format!("http://{r_addr}/api/v3"));
+    env.insert("RADARR_CALLER_KEY_FILE".into(), radarr_caller);
+    env.insert("RADARR_KEY_FILE".into(), radarr_backend);
+    env.insert("RADARR_ROOT_FOLDERS".into(), r#"["/movies"]"#.into());
+    env.insert("SONARR_URL".into(), format!("http://{s_addr}/api/v3"));
+    env.insert("SONARR_CALLER_KEY_FILE".into(), sonarr_caller);
+    env.insert("SONARR_KEY_FILE".into(), sonarr_backend);
+    env.insert("SONARR_ROOT_FOLDERS".into(), r#"["/tv"]"#.into());
+    env.insert(
+        "RADARR_POLICY_FILE".into(),
+        repo_policy_path().display().to_string(),
+    );
+
+    let state = Arc::new(GatewayState::new(env).unwrap());
+    let app = build_admin_router(state);
+
+    // Search person via Seerr
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/admin/api/search/person?q=Leo")
+                .header("x-relayarr-admin-key", &admin_key)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(body["results"][0]["name"], json!("Leonardo DiCaprio"));
+    assert_eq!(body["results"][0]["detail"], json!("Inception, Titanic"));
+
+    // Search company via Seerr
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/admin/api/search/company?q=A24")
+                .header("x-relayarr-admin-key", &admin_key)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(body["results"][0]["id"], json!(41077));
+    assert_eq!(body["results"][0]["name"], json!("A24"));
+    assert_eq!(body["results"][0]["detail"], json!("US"));
+
+    // Search movie by numeric TMDB ID prefixes `tmdb:`
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/admin/api/search/movie?q=27205")
+                .header("x-relayarr-admin-key", &admin_key)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(body["results"][0]["id"], json!(27205));
+    assert_eq!(body["results"][0]["name"], json!("Inception"));
+
+    // Search series by numeric TVDB ID prefixes `tvdb:`
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/admin/api/search/series?q=81189")
+                .header("x-relayarr-admin-key", &admin_key)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(body["results"][0]["id"], json!(81189));
+    assert_eq!(body["results"][0]["name"], json!("Breaking Bad"));
+
+    // Preview exposes Seerr-enriched cast, director, studio, studio_id
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/admin/api/rules/preview")
+                .header("x-relayarr-admin-key", &admin_key)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "service": "radarr", "tmdb_id": 27205 }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(body["rule_applied"], json!("Favorite Cast"));
+    assert_eq!(body["context"]["director"], json!(["Christopher Nolan"]));
+    assert_eq!(body["context"]["cast"][0], json!("Leonardo DiCaprio"));
+    assert_eq!(body["context"]["studio_id"], json!([174, 9996]));
+
+    // Library preview fetches Radarr /credit when cast/director rule is present
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/admin/api/library/preview")
+                .header("x-relayarr-admin-key", &admin_key)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "service": "radarr",
+                        "baseline_profile_id": 9,
+                        "mode": "reset_all",
+                        "rules": [{
+                            "name": "Leo Movies",
+                            "enabled": true,
+                            "priority": 10,
+                            "conditions": [
+                                { "field": "cast", "op": "contains_any", "value": ["Leonardo DiCaprio"] }
+                            ],
+                            "action": { "type": "apply_profile", "profile_id": 15, "profile_name": "4K" }
+                        }]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(body["summary"]["will_change"], json!(1));
+    assert_eq!(body["items"][0]["target_profile_id"], json!(15));
+    assert_eq!(body["items"][0]["matched_rule_name"], json!("Leo Movies"));
 }

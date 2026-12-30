@@ -288,6 +288,21 @@ pub(super) async fn ep_library_preview(
         }
     };
 
+    let need_radarr_credits = service == "radarr"
+        && rules.iter().any(|r| {
+            r.get("enabled").and_then(|v| v.as_bool()) != Some(false)
+                && r.get("conditions")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|conds| {
+                        conds.iter().any(|c| {
+                            matches!(
+                                c.get("field").and_then(|v| v.as_str()),
+                                Some("cast" | "director")
+                            )
+                        })
+                    })
+        });
+
     let library_path = if service == "sonarr" {
         "/series"
     } else {
@@ -389,7 +404,18 @@ pub(super) async fn ep_library_preview(
             let mon = sonarr_monitored_seasons(item);
             sonarr_context(item, &mon, Some(current_pid))
         } else {
-            let meta = movie_lookup_to_metadata(item);
+            let mut item_for_meta = item.clone();
+            if need_radarr_credits && item_for_meta.get("credits").is_none_or(|v| v.is_null()) {
+                let credit_path = format!("/credit?movieId={item_id}");
+                if let Ok(creds) = upstream_get_json(&client, url, &credit_path, key, host).await {
+                    if creds.is_array() {
+                        if let Some(map) = item_for_meta.as_object_mut() {
+                            map.insert("credits".to_string(), creds);
+                        }
+                    }
+                }
+            }
+            let meta = movie_lookup_to_metadata(&item_for_meta);
             radarr_context(&meta, &policy)
         };
         let (hit, _trace) = evaluate(&ctx, &rules, service);

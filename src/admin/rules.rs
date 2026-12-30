@@ -408,6 +408,7 @@ pub(super) async fn ep_rules_preview(
                 "Radarr must be configured first",
             );
         };
+        let (s_url, s_key, s_conf) = seerr_cfg(rt);
         let classifier = MetadataClassifier {
             policy_path: rt.policy_path.clone(),
             upstream_url: rcfg.upstream_url.clone(),
@@ -415,8 +416,9 @@ pub(super) async fn ep_rules_preview(
             upstream_host: rcfg.upstream_host.clone(),
             timeout_secs: 8.0,
             rules_store: None,
+            seerr: if s_conf { Some((s_url, s_key)) } else { None },
         };
-        let metadata = match classifier.fetch_metadata(tmdb_id).await {
+        let metadata = match classifier.fetch_metadata_enriched(tmdb_id).await {
             Ok(m) => m,
             Err(_) => return json_err(StatusCode::BAD_GATEWAY, "metadata fetch failed: HTTPError"),
         };
@@ -438,8 +440,16 @@ pub(super) async fn ep_rules_preview(
             "metacritic",
             "rotten_tomatoes",
             "runtime",
+            "popularity",
+            "original_language",
             "genre",
+            "studio",
+            "studio_id",
+            "collection_id",
+            "director",
+            "cast",
             "in_approved_snapshot",
+            "adult",
             "release_age_days",
             "is_current_year",
         ] {

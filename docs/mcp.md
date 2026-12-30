@@ -101,8 +101,8 @@ Read-only: `relayarr_status`, `relayarr_setup_check`, `relayarr_audit`
 (kind/method/caller/text filters), `relayarr_api_key_list`,
 `relayarr_api_key_current`, `relayarr_settings_get`,
 `relayarr_settings_test`, `relayarr_rules_list`, `relayarr_preview`,
-`relayarr_profiles`, `relayarr_search_*` (Sonarr series, Radarr movie;
-person and company names are typed, and those searches return no results).
+`relayarr_profiles`, `relayarr_search_*` (Sonarr series, Radarr movie,
+and Seerr-backed TMDB person and production company search).
 
 Changes: `relayarr_settings_save` (validated patch; hot-reloads live
 automatically), `relayarr_rule_create`, `relayarr_rule_update`,
